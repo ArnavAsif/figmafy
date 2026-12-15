@@ -57,4 +57,4 @@ await build({
   },
 });
 
-console.log('Web2Figma Figma Plugin built successfully -> dist/code.js & dist/ui.html');
+console.log('Figmafy Figma Plugin built successfully -> dist/code.js & dist/ui.html');

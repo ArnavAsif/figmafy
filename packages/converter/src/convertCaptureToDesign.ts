@@ -1,4 +1,5 @@
 import {
+  APP_NAME,
   APP_VERSION,
   SCHEMA_VERSION,
   sanitizeSvgMarkup,
@@ -1213,7 +1214,7 @@ export function convertCaptureToDesign(capture: RawCaptureDocument): Web2FigmaDo
     schemaVersion: SCHEMA_VERSION,
     metadata: {
       schemaVersion: SCHEMA_VERSION,
-      generator: `Web2Figma Chrome Extension ${APP_VERSION}`,
+      generator: `${APP_NAME} Chrome Extension ${APP_VERSION}`,
       capturedAt: capture.capturedAt,
       url: capture.url,
       domain: capture.domain,

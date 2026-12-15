@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "Web2Figma",
+  "name": "Figmafy",
   "version": "1.8.0",
   "description": "Capture accessible websites in Chrome and convert them into editable Figma layers locally.",
   "permissions": [
@@ -13,7 +13,7 @@
     "<all_urls>"
   ],
   "action": {
-    "default_title": "Web2Figma",
+    "default_title": "Figmafy",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/icon-16.png",

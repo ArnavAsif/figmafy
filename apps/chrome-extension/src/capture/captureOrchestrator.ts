@@ -285,7 +285,7 @@ export async function executeWebsiteCapture(
     );
 
     machine.throwIfCancelled();
-    machine.transition('CONVERTING', 88, 'Converting styles and layout into Web2Figma Design JSON...');
+    machine.transition('CONVERTING', 88, 'Converting styles and layout into Figmafy Design JSON...');
 
     const assetMap = registry.toRecordMap();
     let embeddedAssets = 0;

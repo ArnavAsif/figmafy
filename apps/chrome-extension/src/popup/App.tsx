@@ -524,7 +524,7 @@ export function App() {
                 <Crosshair size={15} style={{ flexShrink: 0, marginTop: 1 }} />
                 <span>
                   Section picker is active on the page. Click any section to capture it, then reopen
-                  Web2Figma to export.
+                  {APP_NAME} to export.
                 </span>
               </div>
             )}

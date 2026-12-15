@@ -5,7 +5,7 @@ import type { PluginToUiMessage, UiToPluginMessage } from './messages.js';
 figma.showUI(__html__, {
   width: 440,
   height: 620,
-  title: 'Web2Figma Importer',
+  title: 'Figmafy Importer',
   themeColors: true,
 });
 
@@ -37,7 +37,7 @@ figma.ui.onmessage = async (msg: UiToPluginMessage) => {
     if (!validation.valid || !validation.sanitized) {
       postToUi({
         type: 'IMPORT_ERROR',
-        error: validation.errors[0]?.message ?? 'Invalid Web2Figma Design JSON.',
+        error: validation.errors[0]?.message ?? 'Invalid Figmafy Design JSON.',
       });
       return;
     }
@@ -57,12 +57,12 @@ figma.ui.onmessage = async (msg: UiToPluginMessage) => {
       }
 
       figma.notify(
-        `Web2Figma imported ${report.createdCount} layers (${report.failedCount} failed).`,
+        `Figmafy imported ${report.createdCount} layers (${report.failedCount} failed).`,
       );
       postToUi({ type: 'IMPORT_COMPLETE', report });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
-      figma.notify(`Web2Figma import error: ${message}`, { error: true });
+      figma.notify(`Figmafy import error: ${message}`, { error: true });
       postToUi({ type: 'IMPORT_ERROR', error: message });
     }
   }

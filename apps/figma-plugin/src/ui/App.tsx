@@ -88,7 +88,7 @@ export function App() {
         throw new Error(
           firstErr
             ? `${firstErr.path}: ${firstErr.message}`
-            : 'Invalid Web2Figma Design JSON file.',
+            : 'Invalid Figmafy Design JSON file.',
         );
       }
       const doc = validation.sanitized;
@@ -126,7 +126,7 @@ export function App() {
         const text = await file.text();
         loadJsonText(text, file.name);
       } else {
-        setError('Unsupported file format. Please upload a .zip or .json file exported by Web2Figma.');
+        setError('Unsupported file format. Please upload a .zip or .json file exported by Figmafy.');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load file.');
@@ -374,7 +374,7 @@ export function App() {
                 }}
               >
                 <FileUp size={26} color="var(--accent)" />
-                <div className="dropzone-title">Drop a Web2Figma .zip or .json file here</div>
+                <div className="dropzone-title">Drop a Figmafy .zip or .json file here</div>
                 <div className="dropzone-sub">or click to browse from your computer</div>
                 <input
                   ref={fileInputRef}
@@ -390,10 +390,10 @@ export function App() {
               </div>
             ) : (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="section-label">Paste Web2Figma Design JSON</div>
+                <div className="section-label">Paste Figmafy Design JSON</div>
                 <textarea
                   className="json-textarea"
-                  placeholder={`Paste JSON copied from the Web2Figma Chrome Extension (starts with {"schemaVersion":"${SCHEMA_VERSION}",...})`}
+                  placeholder={`Paste JSON copied from the Figmafy Chrome Extension (starts with {"schemaVersion":"${SCHEMA_VERSION}",...})`}
                   value={pastedJson}
                   onChange={(e) => setPastedJson(e.target.value)}
                 />

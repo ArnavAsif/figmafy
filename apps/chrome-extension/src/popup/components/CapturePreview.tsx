@@ -23,7 +23,7 @@ interface CapturePreviewProps {
 function buildSafeFilename(domain: string, ext: 'json' | 'zip'): string {
   const cleanDomain = (domain || 'website').replace(/[^a-z0-9.-]/gi, '-').slice(0, 40);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-  return `web2figma-${cleanDomain}-${stamp}.${ext}`;
+  return `figmafy-${cleanDomain}-${stamp}.${ext}`;
 }
 
 export function CapturePreview({ document: doc, onRecapture }: CapturePreviewProps) {
@@ -95,7 +95,7 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
       } satisfies ExtensionMessage);
 
       if (!resp?.ok) throw new Error(resp?.error ?? 'Download failed.');
-      setFeedback({ kind: 'success', text: `Saved ${filename}. Import it via the Web2Figma Figma Plugin.` });
+      setFeedback({ kind: 'success', text: `Saved ${filename}. Import it via the Figmafy Figma Plugin.` });
     } catch (err) {
       setFeedback({
         kind: 'danger',
@@ -143,7 +143,7 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
       await navigator.clipboard.writeText(jsonStr);
       setFeedback({
         kind: 'success',
-        text: 'Design JSON copied. Open the Web2Figma Figma Plugin and paste it into the "Paste JSON" tab (pasting raw JSON directly on the Figma canvas will not create layers).',
+        text: 'Design JSON copied. Open the Figmafy Figma Plugin and paste it into the "Paste JSON" tab (pasting raw JSON directly on the Figma canvas will not create layers).',
       });
     } catch (err) {
       setFeedback({

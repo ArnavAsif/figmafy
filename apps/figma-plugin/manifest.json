@@ -1,5 +1,5 @@
 {
-  "name": "Web2Figma",
+  "name": "Figmafy",
   "id": "web2figma-local-converter",
   "api": "1.0.0",
   "main": "dist/code.js",

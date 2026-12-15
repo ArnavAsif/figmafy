@@ -106,4 +106,4 @@ fs.cpSync(path.join(rootDir, 'public/icons'), path.join(distDir, 'icons'), {
   recursive: true,
 });
 
-console.log('Web2Figma Chrome Extension built successfully -> dist/');
+console.log('Figmafy Chrome Extension built successfully -> dist/');

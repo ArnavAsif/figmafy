@@ -135,7 +135,7 @@ export class SectionSelectorOverlay {
       <div class="w2f-highlight" id="w2f-box"></div>
       <div class="w2f-pill" id="w2f-pill"></div>
       <div class="w2f-toolbar" id="w2f-bar">
-        <span class="w2f-brand">Web2Figma</span>
+        <span class="w2f-brand">Figmafy</span>
         <span class="w2f-target" id="w2f-target">${
           this.mode === 'multi'
             ? 'Click sections to add, then Capture All'

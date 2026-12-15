@@ -78,7 +78,7 @@ export function SettingsPanel({
         <div>
           <div className="settings-title">Cross-Origin Image Fetch</div>
           <div className="settings-desc">
-            Optional host permission lets Web2Figma embed CDN images blocked by page CORS. All
+            Optional host permission lets Figmafy embed CDN images blocked by page CORS. All
             processing stays 100% local.
           </div>
         </div>
