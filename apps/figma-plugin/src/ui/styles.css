@@ -283,6 +283,12 @@ body {
   align-items: flex-start;
 }
 
+.alert.info {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid var(--accent-border);
+}
+
 .alert.danger {
   background: var(--danger-soft);
   color: var(--danger);

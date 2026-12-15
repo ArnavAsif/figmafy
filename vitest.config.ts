@@ -1,7 +1,9 @@
+import { textOutlines } from './apps/chrome-extension/scripts/textOutlines.mjs';
 import { defineConfig } from 'vitest/config';
 import path from 'node:path';
 
 export default defineConfig({
+  plugins: [textOutlines()],
   resolve: {
     alias: {
       '@web2figma/shared-schema': path.resolve(__dirname, 'packages/shared-schema/src/index.ts'),

@@ -1,3 +1,4 @@
+import { parseDataUri } from '@web2figma/asset-manager';
 import type {
   DesignNode,
   PixelComparisonSummary,
@@ -35,7 +36,7 @@ function renderNodeToCanvas(
   ctx.globalAlpha = Math.max(0, Math.min(1, node.opacity));
 
   // Paint solid / gradient fills
-  for (const fill of node.fills) {
+  for (const fill of node.type === 'TEXT' ? [] : node.fills) {
     if (fill.visible === false) continue;
     if (fill.type === 'SOLID') {
       ctx.fillStyle = rgbaToCss(fill.color, fill.opacity ?? 1);
@@ -84,6 +85,21 @@ function renderNodeToCanvas(
   }
 
   ctx.restore();
+}
+
+// Render only the selected tree. A tab screenshot can include unrelated content
+// outside a section or multi-section capture.
+export function figmaThumbnail(root: DesignNode) {
+  const canvas = document.createElement('canvas');
+  const scale = Math.min(1, 640 / Math.max(1, root.width, root.height));
+  canvas.width = Math.max(1, Math.ceil(root.width * scale));
+  canvas.height = Math.max(1, Math.ceil(root.height * scale));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not create a preview.');
+  renderNodeToCanvas(ctx, root, -root.x, -root.y, scale, canvas.height);
+  const png = parseDataUri(canvas.toDataURL('image/png'))?.bytes;
+  if (!png) throw new Error('Could not encode the preview.');
+  return { png, width: canvas.width, height: canvas.height };
 }
 
 /**

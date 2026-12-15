@@ -905,12 +905,11 @@ function convertRawNode(
     const isFlexCentered =
       raw.layout.display.toLowerCase().includes('flex') &&
       raw.layout.alignItems.toLowerCase() === 'center';
-    const shouldVertCenter = !childAutoLayout && (isButton || isLink || isFlexCentered);
+    const shouldVertCenter = isButton || isLink || isFlexCentered;
 
     let labelX = layout.padding.left;
     let labelY = layout.padding.top;
     if (
-      !childAutoLayout &&
       raw.typography.measuredTextOffsetX !== undefined &&
       raw.typography.measuredTextOffsetY !== undefined
     ) {
@@ -926,7 +925,8 @@ function convertRawNode(
       name: cleanLabel.slice(0, 40),
       x: Math.max(0, labelX),
       y: Math.max(0, labelY),
-      width: innerWidth,
+      width: typography?.isSingleLine && raw.typography.measuredTextOffsetX !== undefined &&
+        raw.typography.measuredTextWidth ? raw.typography.measuredTextWidth : innerWidth,
       height:
         (isButton || isLink || isFlexCentered) && typography?.isSingleLine
           ? round2(Math.min(innerHeight, Math.max(effectiveLineH, typography.fontSize * 1.2)))

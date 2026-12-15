@@ -9,69 +9,8 @@ import {
   sanitizeUrl,
   stripDangerousKeys,
   validateWeb2FigmaDocument,
-  type Web2FigmaDocument,
 } from '@web2figma/shared-schema';
-
-function makeMinimalValidDoc(): Web2FigmaDocument {
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    metadata: {
-      schemaVersion: SCHEMA_VERSION,
-      generator: 'Web2Figma Test',
-      capturedAt: new Date().toISOString(),
-      url: 'https://example.com',
-      domain: 'example.com',
-      title: 'Example',
-      mode: 'full-page',
-      viewport: {
-        preset: 'desktop',
-        width: 1440,
-        height: 900,
-        devicePixelRatio: 1,
-        simulated: false,
-      },
-      pageWidth: 1440,
-      pageHeight: 1200,
-      fontsDetected: ['Inter'],
-    },
-    root: {
-      id: 'root',
-      type: 'FRAME',
-      name: 'Example (1440px)',
-      x: 0,
-      y: 0,
-      width: 1440,
-      height: 1200,
-      fills: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 }, visible: true }],
-      strokes: [],
-      effects: [],
-      opacity: 1,
-      cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
-      clipping: true,
-      layoutMode: 'NONE',
-      primaryAxisSizingMode: 'FIXED',
-      counterAxisSizingMode: 'FIXED',
-      padding: { top: 0, right: 0, bottom: 0, left: 0 },
-      itemSpacing: 0,
-      constraints: { horizontal: 'MIN', vertical: 'MIN' },
-      children: [],
-    },
-    assets: {},
-    stats: {
-      totalNodes: 1,
-      frameNodes: 1,
-      textNodes: 0,
-      imageNodes: 0,
-      vectorNodes: 0,
-      shapeNodes: 0,
-      autoLayoutFrames: 0,
-      unsupportedElements: 0,
-      missingAssets: 0,
-      embeddedAssets: 0,
-    },
-    warnings: [],
-  };
-}
+import { makeMinimalValidDoc } from './fixtures/design.js';
 
 describe('shared-schema validation & sanitization', () => {
   it('validates a conformant Web2FigmaDocument', () => {

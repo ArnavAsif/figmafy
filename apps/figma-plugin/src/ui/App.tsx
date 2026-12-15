@@ -35,6 +35,27 @@ interface LoadedPackage {
   totalNodes: number;
 }
 
+async function readCapture(file: File): Promise<LoadedPackage> {
+  const sourceLabel = file.name;
+  if (/\.zip$/i.test(sourceLabel)) {
+    const bundle = await importDesignFromZip(await file.arrayBuffer());
+    return {
+      ...bundle, sourceLabel, parseWarnings: bundle.warnings,
+      totalNodes: countDesignNodes(bundle.document.root),
+    };
+  }
+  if (!/\.json$/i.test(sourceLabel)) {
+    throw new Error('Choose a Figmafy ZIP or JSON. Use Drafts for .fig files.');
+  }
+  const result = validateWeb2FigmaDocument(JSON.parse(await file.text()));
+  if (!result.valid || !result.sanitized) throw new Error(result.errors[0]?.message ?? 'Invalid design.');
+  return {
+    sourceLabel, document: result.sanitized, binaryAssets: {}, svgAssets: {},
+    parseWarnings: result.warnings.map((warning) => warning.message),
+    totalNodes: countDesignNodes(result.sanitized.root),
+  };
+}
+
 const SCALE_PRESETS = [0.5, 0.75, 1, 1.5, 2];
 
 function postToPlugin(msg: UiToPluginMessage): void {
@@ -52,6 +73,9 @@ export function App() {
   const [progress, setProgress] = useState<ImportProgressPayload | null>(null);
   const [report, setReport] = useState<ImportSummaryReport | null>(null);
 
+  const [queue, setQueue] = useState<File[]>([]);
+  const [queueErrors, setQueueErrors] = useState<string[]>([]);
+  const [reading, setReading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -59,15 +83,19 @@ export function App() {
       const msg = event.data?.pluginMessage as PluginToUiMessage | undefined;
       if (!msg || typeof msg !== 'object') return;
 
-      if (msg.type === 'IMPORT_PROGRESS') {
+      if (msg.type === 'CANVAS_CAPTURE') {
+        const file = new File([new Uint8Array(msg.bytes)], msg.name);
+        setQueue((pending) => [...pending, file]);
+      } else if (msg.type === 'IMPORT_PROGRESS') {
         setProgress(msg.payload);
       } else if (msg.type === 'IMPORT_COMPLETE') {
         setImporting(false);
         setReport(msg.report);
       } else if (msg.type === 'IMPORT_ERROR') {
         setImporting(false);
-        setError(msg.error);
+        setQueueErrors((prev) => [...prev, msg.error]);
       } else if (msg.type === 'IMPORT_CANCELLED') {
+        setQueue([]);
         setImporting(false);
         setProgress(null);
       }
@@ -77,85 +105,51 @@ export function App() {
     return () => window.removeEventListener('message', onMessage);
   }, []);
 
-  const loadJsonText = (rawText: string, sourceLabel: string) => {
-    setError(null);
-    setReport(null);
-    try {
-      const parsed = JSON.parse(rawText);
-      const validation = validateWeb2FigmaDocument(parsed);
-      if (!validation.valid || !validation.sanitized) {
-        const firstErr = validation.errors[0];
-        throw new Error(
-          firstErr
-            ? `${firstErr.path}: ${firstErr.message}`
-            : 'Invalid Figmafy Design JSON file.',
-        );
-      }
-      const doc = validation.sanitized;
-      setLoaded({
-        sourceLabel,
-        document: doc,
-        binaryAssets: {},
-        svgAssets: {},
-        parseWarnings: validation.warnings.map((w) => `${w.path}: ${w.message}`),
-        totalNodes: countDesignNodes(doc.root),
-      });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to parse Design JSON.');
-    }
-  };
-
-  const handleFile = async (file: File) => {
-    setError(null);
-    setReport(null);
-    const lowerName = file.name.toLowerCase();
-
-    try {
-      if (lowerName.endsWith('.zip')) {
-        const buf = await file.arrayBuffer();
-        const bundle = await importDesignFromZip(buf);
-        setLoaded({
-          sourceLabel: file.name,
-          document: bundle.document,
-          binaryAssets: bundle.binaryAssets,
-          svgAssets: bundle.svgAssets,
-          parseWarnings: bundle.warnings,
-          totalNodes: countDesignNodes(bundle.document.root),
-        });
-      } else if (lowerName.endsWith('.json')) {
-        const text = await file.text();
-        loadJsonText(text, file.name);
-      } else {
-        setError('Unsupported file format. Please upload a .zip or .json file exported by Figmafy.');
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load file.');
-    }
-  };
-
-  const handleStartImport = () => {
-    if (!loaded) return;
+  const handleStartImport = (bundle: LoadedPackage, quick = false) => {
     setError(null);
     setReport(null);
     setImporting(true);
     setProgress({
-      processed: 0,
-      total: loaded.totalNodes,
-      created: 0,
-      failed: 0,
-      message: 'Sending design package to Figma...',
+      processed: 0, total: bundle.totalNodes, created: 0, failed: 0,
+      message: 'Importing ' + bundle.sourceLabel,
     });
-
     postToPlugin({
       type: 'IMPORT_DESIGN',
-      document: loaded.document,
-      binaryAssets: loaded.binaryAssets,
-      svgAssets: loaded.svgAssets,
-      options,
+      document: bundle.document,
+      binaryAssets: bundle.binaryAssets,
+      svgAssets: bundle.svgAssets,
+      options: quick ? { ...options, applyAutoLayout: false } : options,
     });
   };
 
+  const handleFile = async (file: File, immediate: boolean) => {
+    setReading(true);
+    setError(null);
+    try {
+      const bundle = await readCapture(file);
+      setLoaded(bundle);
+      setReport(null);
+      if (immediate) handleStartImport(bundle, true);
+    } catch (err) {
+      const message = file.name + ' - ' + (err instanceof Error ? err.message : 'Unable to load capture.');
+      if (immediate) setQueueErrors((prev) => [...prev, message]);
+      else setError(message);
+    } finally {
+      setReading(false);
+    }
+  };
+
+  // Start the next file only when the sandbox has acknowledged the previous one.
+  useEffect(() => {
+    const next = queue[0];
+    if (next && !reading && !importing) {
+      setQueue((pending) => pending.slice(1));
+      void handleFile(next, true);
+    }
+  }, [queue, reading, importing]);
+
   const handleReset = () => {
+    setQueueErrors([]);
     setLoaded(null);
     setReport(null);
     setProgress(null);
@@ -169,7 +163,17 @@ export function App() {
   ).length;
 
   return (
-    <div className="plugin-shell">
+    <div
+      className="plugin-shell"
+      onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragOver(false);
+        const files = Array.from(e.dataTransfer.files);
+        setQueue((pending) => [...pending, ...files]);
+      }}
+    >
       <header className="header">
         <div className="brand">
           <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
@@ -185,7 +189,7 @@ export function App() {
             <div className="brand-sub">Editable Website Importer · 100% Local</div>
           </div>
         </div>
-        {loaded && !importing && (
+        {loaded && !importing && !reading && (
           <button type="button" className="pill-btn" onClick={handleReset}>
             Change File
           </button>
@@ -193,6 +197,16 @@ export function App() {
       </header>
 
       <main className="main">
+        <div className={dragOver ? 'alert success' : 'alert info'}>
+          {reading ? 'Reading capture...' : 'Drop ZIPs here or drop figmafy-*.zip on the canvas while this plugin is open.'}
+          {queue.length > 0 && ' Queued ' + queue.length}
+        </div>
+        {queueErrors.length > 0 && (
+          <div className="alert danger">
+            <span>{queueErrors.join(' | ')}</span>
+            <button className="pill-btn" onClick={() => setQueueErrors([])}>Dismiss</button>
+          </div>
+        )}
         {error && (
           <div className="alert danger">
             <AlertCircle size={15} style={{ flexShrink: 0, marginTop: 1 }} />
@@ -242,6 +256,7 @@ export function App() {
               </div>
             </div>
 
+            <p>{report.prototypeReady ? 'Open the prototype with Present.' : report.warnings.join(' ')}</p>
             {report.importErrors.length > 0 && (
               <div style={{ marginTop: 10 }}>
                 <div className="section-label">Import Errors</div>
@@ -360,22 +375,11 @@ export function App() {
             {tab === 'file' ? (
               <div
                 className={`dropzone ${dragOver ? 'dragover' : ''}`}
-                onClick={() => fileInputRef.current?.click()}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  setDragOver(true);
-                }}
-                onDragLeave={() => setDragOver(false)}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  setDragOver(false);
-                  const file = e.dataTransfer.files[0];
-                  if (file) void handleFile(file);
-                }}
+                onClick={() => !reading && fileInputRef.current?.click()}
               >
                 <FileUp size={26} color="var(--accent)" />
                 <div className="dropzone-title">Drop a Figmafy .zip or .json file here</div>
-                <div className="dropzone-sub">or click to browse from your computer</div>
+                <div className="dropzone-sub">or click to review a file and adjust import settings</div>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -383,7 +387,7 @@ export function App() {
                   style={{ display: 'none' }}
                   onChange={(e) => {
                     const file = e.target.files?.[0];
-                    if (file) void handleFile(file);
+                    if (file) void handleFile(file, false);
                     e.target.value = '';
                   }}
                 />
@@ -400,8 +404,8 @@ export function App() {
                 <button
                   type="button"
                   className="btn btn-primary"
-                  disabled={!pastedJson.trim()}
-                  onClick={() => loadJsonText(pastedJson, 'Pasted JSON')}
+                  disabled={reading || !pastedJson.trim()}
+                  onClick={() => void handleFile(new File([pastedJson], 'Pasted.json'), false)}
                 >
                   Validate & Preview Design
                 </button>
@@ -531,7 +535,7 @@ export function App() {
               </label>
             </section>
 
-            <button type="button" className="btn btn-primary" onClick={handleStartImport}>
+            <button type="button" className="btn btn-primary" disabled={reading} onClick={() => handleStartImport(loaded)}>
               <Layers size={15} />
               Import Into Current Figma Page
             </button>

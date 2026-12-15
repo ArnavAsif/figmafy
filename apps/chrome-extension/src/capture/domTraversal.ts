@@ -93,6 +93,14 @@ function measureTextNodeMetrics(
       }
     }
     if (rect.width >= 0.5 && rect.height >= 0.5) {
+      // A Range measures glyphs, whereas a Figma text box starts at the line box.
+      // Center the browser glyphs within their CSS line height (including negative leading).
+      const lineHeight = parseFloat(style.lineHeight);
+      if (lineCount === 1 && lineHeight > 0 && style.lineHeight.endsWith('px')) {
+        const lineBox = new DOMRect(rect.left, rect.top + (rect.height - lineHeight) / 2,
+          rect.width, lineHeight);
+        return { rect: lineBox, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
+      }
       return { rect, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
     }
   } catch {
@@ -389,7 +397,10 @@ export async function traverseDomTree(
       return null;
     }
 
-    if (!isRoot && clipToViewport && !intersectsViewport(rect, viewportW, viewportH)) {
+    // Zero-height headers, display:contents and overflow-visible wrappers can have
+    // children in the viewport even when their own box is outside it.
+    if (!isRoot && clipToViewport && !intersectsViewport(rect, viewportW, viewportH) &&
+        !el.children.length && !el.shadowRoot) {
       return null;
     }
 
@@ -636,6 +647,9 @@ export async function traverseDomTree(
         if (afterNode.isTextLeaf) textNodes += 1;
       }
     }
+
+    if (!isRoot && clipToViewport && !intersectsViewport(rect, viewportW, viewportH) &&
+        !children.some((child) => !child.isPseudo && !child.isTextLeaf)) return null;
 
     const isInteractiveLabelTarget =
       tag === 'button' ||

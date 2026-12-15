@@ -43,7 +43,26 @@ export interface StoredCaptureState {
   updatedAt: number;
 }
 
+export interface VisualRequest {
+  type: 'CAPTURE_VISUAL';
+  kind: 'motion' | 'tile' | 'stop';
+  width: number;
+  height: number;
+  cropTop?: number;
+  cropHeight?: number;
+}
+
+export interface VisualSlice {
+  dataUri: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export type ExtensionMessage =
+  | VisualRequest
+  | { type: 'CAPTURE_READY' }
   | { type: 'PING_CONTENT' }
   | { type: 'GET_ACTIVE_TAB_INFO' }
   | { type: 'GET_CAPTURE_STATE' }

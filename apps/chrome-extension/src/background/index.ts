@@ -277,6 +277,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
           progress: { stage: 'COMPLETED', percent: 100, message: 'Capture ready!' },
         });
         void setBadge('OK', '#16A34A');
+        chrome.runtime.sendMessage({ type: 'CAPTURE_READY' } satisfies ExtensionMessage).catch(() => {});
         sendResponse({ ok: true, document: doc });
       })
       .catch((err) => {

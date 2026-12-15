@@ -53,6 +53,7 @@ function installAdvancedMockFigma() {
     const pluginData: Record<string, string> = {};
     const node: Record<string, unknown> = {
       type,
+      id: String(createdNodes.length),
       name: '',
       x: 0,
       y: 0,
@@ -86,6 +87,7 @@ function installAdvancedMockFigma() {
 
   const page = makeBase('PAGE');
   page.selection = [];
+  page.flowStartingPoints = [{ nodeId: 'existing', name: 'Original flow' }];
 
   const mockFigma = {
     currentPage: page,
@@ -413,6 +415,7 @@ describe('Advanced v1.1.0 Web2Figma Engine Upgrades', () => {
 
     expect(reportDesktop).not.toBeNull();
     expect(reportDesktop!.failedCount).toBe(0);
+    expect(reportDesktop!.prototypeReady).toBe(true);
     expect(createdNodes.some((n) => n.type === 'ELLIPSE')).toBe(true);
     expect(rangeCalls.some((c) => c.method === 'fontName')).toBe(true);
     expect(rangeCalls.some((c) => c.method === 'hyperlink')).toBe(true);
@@ -422,8 +425,13 @@ describe('Advanced v1.1.0 Web2Figma Engine Upgrades', () => {
     mobileClone.root.width = 390;
     mobileClone.root.name = 'Mobile (390px)';
     await importer.importDocument(mobileClone, {}, {}, DEFAULT_FIGMA_IMPORT_OPTIONS, () => {});
-    const pageChildren = page.children as Array<{ x: number; width: number }>;
+    const pageChildren = page.children as Array<{ id: string; x: number; width: number }>;
     expect(pageChildren).toHaveLength(2);
+    expect(page.flowStartingPoints).toEqual([
+      { nodeId: 'existing', name: 'Original flow' },
+      { nodeId: pageChildren[0]!.id, name: design.root.name },
+      { nodeId: pageChildren[1]!.id, name: mobileClone.root.name },
+    ]);
     expect(pageChildren[1]!.x).toBe(pageChildren[0]!.x + pageChildren[0]!.width + 120);
   });
 

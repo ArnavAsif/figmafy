@@ -81,11 +81,12 @@ export class FigmaDesignImporter {
 
     try {
       ctx.onProgress('Preparing Figma canvas...');
+      const page = figma.currentPage;
       const placement = findNextCanvasPosition();
 
       const rootScene = await generateFigmaNode(
         doc.root,
-        figma.currentPage,
+        page,
         false,
         ctx,
         true,
@@ -98,9 +99,22 @@ export class FigmaDesignImporter {
         return null;
       }
 
-      if (rootScene) {
-        rootScene.x = placement.x;
-        rootScene.y = placement.y;
+      if (!rootScene) throw new Error(ctx.importErrors[0]?.reason ?? 'Unable to create the frame.');
+      let prototypeReady = false;
+      rootScene.x = placement.x;
+      rootScene.y = placement.y;
+      if (rootScene.type === 'FRAME' && page.flowStartingPoints) {
+        try {
+          page.flowStartingPoints = [
+            ...page.flowStartingPoints,
+            { nodeId: rootScene.id, name: rootScene.name },
+          ];
+          prototypeReady = true;
+        } catch {
+          ctx.warnings.push('Could not add a prototype starting point. Select the frame and click Present.');
+        }
+      }
+      if (page.id === figma.currentPage.id) {
         figma.currentPage.selection = [rootScene];
         figma.viewport.scrollAndZoomIntoView([rootScene]);
       }
@@ -108,7 +122,8 @@ export class FigmaDesignImporter {
       ctx.onProgress('Import finished!');
 
       return {
-        rootFrameName: rootScene?.name ?? doc.root.name,
+        rootFrameName: rootScene.name,
+        prototypeReady,
         createdCount: ctx.created,
         failedCount: ctx.failed,
         importedAssetsCount: imageStore.getImportedAssetCount(),

@@ -1,6 +1,6 @@
 # Web2Figma
 
-**Web2Figma** is a local-first, privacy-respecting Chrome Extension + Figma Plugin monorepo that captures accessible websites in Google Chrome, converts their DOM structure, computed CSS, typography, layouts, images, and SVGs into a versioned **Web2Figma Design JSON** schema, and imports them into Figma as **editable layers, frames, Auto Layout structures, editable text, vectors, and images**.
+**Web2Figma** captures websites in Chrome and converts their DOM structure, CSS, typography and images into editable Figma layers. Copy into an open design or download a `.fig` file for Figma Drafts. Both actions work without installing a Figma plugin. For repeated imports, download a ZIP and drop it into Figmafy on the open design page.
 
 All processing runs **100% locally** inside Chrome and Figma. No backend server, no paid API, no analytics, and no Chrome Web Store developer account are required.
 
@@ -44,9 +44,9 @@ web2figma/
 - **Visual Fidelity Validation & Capture Preview**:
   - Thumbnail preview, page dimensions, element/text/image/SVG/unsupported/missing-asset counters.
   - **Capture Quality Report**: Honest fidelity score (0–100, never falsely claiming 100% when mismatches exist), editable vs hybrid-partial node counts, Auto Layout vs coordinate fallback counts, unsupported CSS breakdown, and approximate viewport pixel similarity comparison against the real browser screenshot.
-  - **Download ZIP** (`design.json`, `metadata.json`, and `assets/`), **Download JSON**, or **Copy Design JSON** (to paste inside the Figma Plugin).
+  - **Copy to Figma** and **Download .fig** use the same capture. **Download ZIP for Figmafy plugin** packages the design and assets. **JSON exports** contains Download JSON and Copy Design JSON.
 - **Privacy & Minimum Permissions**:
-  - Uses only `activeTab`, `scripting`, `storage`, and `downloads`.
+  - Uses `activeTab`, `scripting`, `storage`, `downloads`, and `tabCapture`. The tab video stream is requested only for the motion and browser reference options. No audio is requested.
   - Optional `<all_urls>` host permission can be toggled in Settings solely to embed cross-origin CDN images blocked by page CORS.
   - Blocks Chrome internal pages (`chrome://`, `chrome-extension://`, Chrome Web Store).
 
@@ -67,10 +67,10 @@ web2figma/
 
 ## Requirements
 
-- **Node.js**: v18.18+ or v20+ (verified on Node v26.14.0)
+- **Node.js** v22 or v24 LTS recommended
 - **npm**: v9+ (included with Node.js)
 - **Google Chrome** (or Chromium-based browser with Developer Mode extensions)
-- **Figma Desktop App** (required by Figma to import local development plugins via manifest; free Figma Starter plan works for local plugin development)
+- **Figma Design** in a browser or the desktop app. Only local plugin development requires the desktop app.
 
 ---
 
@@ -103,33 +103,43 @@ npm run lint
 2. Turn on **Developer mode** (toggle in the top-right corner).
 3. Click **Load unpacked**.
 4. Select the folder: `apps/chrome-extension/dist`
-5. Pin **Web2Figma** to your Chrome toolbar.
+5. Pin **Figmafy** to your Chrome toolbar.
 
-### 5. Load the Figma Plugin Locally
+### 5. Optional Figma plugin for ZIP and JSON
 1. Open the **Figma Desktop App** and open any design file.
 2. From the top menu go to **Plugins → Development → Import plugin from manifest...**
 3. Select the file: `apps/figma-plugin/manifest.json`
-4. Run the plugin via **Plugins → Development → Web2Figma**.
+4. Run the plugin via **Plugins → Development → Figmafy**.
 
 ---
 
 ## End-to-End Workflow
 
 1. Navigate to any accessible `http://` or `https://` website in Chrome.
-2. Click the **Web2Figma** icon in the Chrome toolbar.
+2. Click the **Figmafy** icon in the Chrome toolbar.
 3. Choose **Full Page**, **Section**, or **Viewport** capture mode and your viewport option.
 4. Click **Capture Website** (or **Pick Section on Page** and click any section).
 5. Review the **Capture Preview** (thumbnail, layer counts, asset counts, and warnings).
-6. Click **Download ZIP** (recommended for sites with images) or **Download JSON** / **Copy Design JSON**.
-7. Open the **Web2Figma** plugin in Figma, drop the `.zip`/`.json` file (or paste JSON into the **Paste Design JSON** tab), verify the metadata preview, choose import scale, and click **Import Into Current Figma Page**.
+6. Choose **Copy to Figma**, then focus an editable Figma Design canvas and press Ctrl+V or Cmd+V. To save a separate design, choose **Download .fig** and drag the saved file into [Figma Drafts in the file browser](https://help.figma.com/hc/en-us/articles/360041003114-Import-files-to-the-file-browser).
+7. For repeated imports, use **Download ZIP for Figmafy plugin**. Drop one or more ZIP files anywhere in the open Figmafy plugin, including while another file is importing. Each capture keeps the browser coordinates and adds a frame to the right with a 120 px gap. Click the file picker instead to review the capture and optionally apply Auto Layout.
+
+### Recording and layout checks
+
+Choose **Current Tab** with **Full Page** or **Visible Viewport**. Keep the popup open until capture completes. Both visual options are optional and include visible tab content, so close sensitive overlays first.
+
+- **Record motion** samples the starting viewport for four seconds before the page scrolls or animations pause. The changing region is a looping GIF above the editable layers. Scroll to the desired animation before capture. If nothing moves, the capture includes a warning. The recording has no live scripts, triggers or sound.
+- **Browser reference** places a screenshot over the editable layers. Hide the **Browser reference** frame in Layers to edit and compare the design. The separate motion layer can also be hidden. Very long pages may have a partial reference. Check capture warnings.
+- The importer adds a prototype starting point for each top-level frame. Select the frame and use **Present** to see [animated GIF playback](https://help.figma.com/hc/en-us/articles/360041486873-Use-animated-GIFs-in-prototypes). Figma controls the play icon and playback availability.
 
 ---
 
 ## Known Platform Limitations
 
+The native exporters use `@figit/fig-kiwi` and depend on Figma's internal formats. Figma updates may affect compatibility. SVG paths and basic shapes become editable vectors. More complex SVGs with filters, masks or unsupported paints use image fills. The popup reports those conversions and missing images. Web fonts and complex layouts may differ. The plugin workflow remains available for additional SVG support and font fallback reporting.
+
 - **CSS 1:1 Parity**: Complex CSS features without direct Figma equivalents (`clip-path`, `backdrop-filter`, CSS animations/transitions, `transform: matrix3d`, complex `grid-template-areas`, `<iframe>` / `<video>` internals) are approximated using bounding boxes and preserved in node metadata.
-- **Cross-Origin Images (CORS)**: Websites serving images from strict CDN CORS policies cannot be read by page scripts unless you enable the optional **Cross-Origin Image Fetch** permission in the extension Settings panel. When an image cannot be fetched, Web2Figma preserves its original URL and renders a clean labeled placeholder frame in Figma rather than crashing.
-- **Custom Web Fonts**: Figma can only apply fonts installed locally on your machine or bundled with Figma. Unavailable fonts safely fall back to `Inter` / `Roboto` and are listed in the import summary report.
+- **Cross-Origin Images (CORS)** may be missing when a CDN blocks access. Enable **Cross-Origin Image Fetch** in Settings and recapture the page to retry.
+- **Custom Web Fonts** may require installation in Figma. The optional plugin reports substitutions.
 - **Copy Design JSON**: Pasting raw JSON directly onto the Figma canvas will not create layers; always paste it into the **Paste Design JSON** tab inside the Web2Figma Figma Plugin.
 
 ---

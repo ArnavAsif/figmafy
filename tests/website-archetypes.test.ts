@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
+import { figmaLayers } from '../apps/chrome-extension/src/export/figmaLayers.js';
 import { exportDesignToZip, importDesignFromZip } from '@web2figma/asset-manager';
 import {
   DEFAULT_CAPTURE_OPTIONS,
@@ -323,6 +324,11 @@ describe('Chrome Extension restrictions & 12 website archetype E2E tests', () =>
     expect(sectionDesign.metadata.pageWidth).toBe(800);
     expect(sectionDesign.metadata.pageHeight).toBe(300);
     expect(collectTexts(sectionDesign.root)).toContain('Pricing');
+    const layers = figmaLayers(sectionDesign.root, new Map());
+    expect(layers).toContainEqual(expect.objectContaining({ type: 'FRAME', size: { x: 800, y: 300 } }));
+    expect(layers).toContainEqual(expect.objectContaining({
+      type: 'TEXT', textData: expect.objectContaining({ characters: 'Pricing' }),
+    }));
 
     // Long page truncation guard test
     const longContainer = document.createElement('div');

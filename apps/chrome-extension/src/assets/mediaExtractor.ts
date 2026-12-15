@@ -1,5 +1,6 @@
 import {
   AssetRegistry,
+  createDataUri,
   base64ToUint8Array,
   detectMimeFromBytes,
   fetchAssetSafe,
@@ -97,7 +98,7 @@ export function isPlaceholderImageUrl(url: string | undefined): boolean {
   if (!trimmed) return true;
   const lower = trimmed.toLowerCase();
   if (lower === 'about:blank') return true;
-  if (lower.startsWith('data:image/gif;base64,r0lgod')) return true;
+  if (/^data:image\/gif;base64,r0lgod(?:lh|dh)aqaba/i.test(trimmed)) return true;
 
   if (lower.startsWith('data:image/svg+xml')) {
     const parsed = parseDataUri(trimmed);
@@ -233,7 +234,7 @@ async function transcodeToPngIfNeeded(
   mimeType: string,
   cssFilter?: string,
 ): Promise<{ bytes: Uint8Array; mimeType: string; width?: number; height?: number; downscaled?: boolean }> {
-  if (mimeType === 'image/svg+xml') {
+  if (mimeType === 'image/svg+xml' || mimeType === 'image/gif') {
     return { bytes, mimeType };
   }
 
@@ -493,6 +494,14 @@ export function extractImageElement(
     canvasFilter,
   );
 
+  // Size SVG raster fallbacks for display. Intrinsic logo dimensions can be many
+  // thousands of pixels and viewBox-only SVGs can report a tiny default size.
+  if (asset.mimeType === 'image/svg+xml' && imgEl.clientWidth && imgEl.clientHeight && naturalW && naturalH) {
+    const ratio = Math.min(imgEl.clientWidth / naturalW, imgEl.clientHeight / naturalH);
+    asset.width = Math.max(1, Math.round(naturalW * ratio));
+    asset.height = Math.max(1, Math.round(naturalH * ratio));
+  }
+
   // If the <img> is an inline SVG data URI, return SVG media directly so Figma builds crisp vectors
   if (asset.status === 'inline-svg' && asset.svgMarkup) {
     return {
@@ -530,6 +539,7 @@ export function extractImageElement(
     browserLoadedTarget &&
     asset.status === 'remote-fallback' &&
     asset.mimeType !== 'image/svg+xml' &&
+    asset.mimeType !== 'image/gif' && // Canvas would discard every frame after the first.
     imgEl.complete &&
     imgEl.naturalWidth > 0 &&
     imgEl.naturalHeight > 0
@@ -592,14 +602,10 @@ export function extractCanvasElement(
   const raster = rasterizeElementToPng(canvasEl, canvasEl.width, canvasEl.height);
   if (!raster) return undefined;
   const asset = registry.registerImageUrl(
-    `data:image/png;base64,`,
+    createDataUri('image/png', raster.bytes),
     'image',
     { width: raster.width, height: raster.height },
   );
-  registry.attachEmbeddedData(asset.id, raster.bytes, 'image/png', {
-    width: raster.width,
-    height: raster.height,
-  });
   return {
     kind: 'canvas',
     naturalWidth: raster.width,
@@ -652,16 +658,8 @@ export function extractVideoPosterElement(
       if (ctx) {
         ctx.drawImage(videoEl, 0, 0, targetW, targetH);
         const dataUrl = canvas.toDataURL('image/png');
-        const parsed = parseDataUri(dataUrl);
-        if (parsed) {
-          const asset = registry.registerImageUrl('data:image/png;base64,', 'image', {
-            width: targetW,
-            height: targetH,
-          });
-          registry.attachEmbeddedData(asset.id, parsed.bytes, 'image/png', {
-            width: targetW,
-            height: targetH,
-          });
+        if (dataUrl.startsWith('data:image/png;')) {
+          const asset = registry.registerImageUrl(dataUrl, 'image', { width: targetW, height: targetH });
           return {
             kind: 'video-poster',
             alt: videoEl.getAttribute('aria-label') || 'Video Frame',
@@ -729,32 +727,10 @@ export async function resolvePendingAssets(
   onProgress?: (resolved: number, total: number) => void,
   unfilteredCache?: Map<string, Uint8Array>,
 ): Promise<void> {
-  // First, rasterize any inline <svg> containing embedded <image> tags (e.g. <dotlottie-player> / Bodymovin)
-  // because Figma's `createNodeFromSvg()` silently strips <image> elements inside SVGs!
-  const hybridSvgs = registry
-    .list()
-    .filter((rec) => rec.status === 'inline-svg' && svgContainsRasterImage(rec.svgMarkup));
-
-  for (const svgRec of hybridSvgs) {
-    if (signal.aborted || !svgRec.svgMarkup) break;
-    const raster = await rasterizeSvgWithImagesToPng(
-      svgRec.svgMarkup,
-      svgRec.width ?? 400,
-      svgRec.height ?? 400,
-    );
-    if (raster) {
-      registry.attachEmbeddedData(svgRec.id, raster.bytes, 'image/png', {
-        width: raster.width,
-        height: raster.height,
-      });
-    }
-  }
-
   const pending = registry
     .list()
     .filter((rec) => rec.status === 'remote-fallback' && Boolean(rec.originalUrl));
 
-  if (pending.length === 0) return;
 
   const CONCURRENCY = 10;
   let completed = 0;
@@ -861,5 +837,28 @@ export async function resolvePendingAssets(
         onProgress?.(completed, pending.length);
       }),
     );
+  }
+
+  // After remote fetches, rasterize any <svg> containing embedded <image> tags (e.g. <dotlottie-player> / Bodymovin)
+  // because Figma's `createNodeFromSvg()` silently strips <image> elements inside SVGs!
+  const hybridSvgs = registry
+    .list()
+    .filter((rec) => rec.status === 'inline-svg' && svgContainsRasterImage(rec.svgMarkup));
+
+  for (const svgRec of hybridSvgs) {
+    if (signal.aborted || !svgRec.svgMarkup) break;
+    const raster = await rasterizeSvgWithImagesToPng(
+      svgRec.svgMarkup,
+      svgRec.width ?? 400,
+      svgRec.height ?? 400,
+    );
+    if (raster) {
+      registry.attachEmbeddedData(svgRec.id, raster.bytes, 'image/png', {
+        width: raster.width,
+        height: raster.height,
+      });
+    } else {
+      warnings.push({ code: 'SVG_FALLBACK', message: 'Could not flatten embedded images in ' + svgRec.id + '.' });
+    }
   }
 }

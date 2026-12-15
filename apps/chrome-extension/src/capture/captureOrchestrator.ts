@@ -1,3 +1,4 @@
+import { attachVisualLayers, captureReference, recordMotion, requestVisual } from './visualLayers.js';
 import { AssetRegistry } from '@web2figma/asset-manager';
 import { convertCaptureToDesign } from '@web2figma/converter';
 import {
@@ -83,6 +84,13 @@ export async function executeWebsiteCapture(
         : targetElement
           ? [targetElement]
           : [];
+
+    const fullPage = options.mode === 'full-page';
+    const canRecord = options.viewportPreset === 'current' && (fullPage || options.mode === 'visible-viewport');
+    const motion = canRecord && options.recordMotion
+      ? await recordMotion(machine, fullPage, warnings) : null;
+    if (canRecord && options.recordMotion && !options.browserReference) await requestVisual('stop').catch(() => {});
+    machine.throwIfCancelled();
 
     let pageDims = getFullPageDimensions();
     let originX = 0;
@@ -253,6 +261,8 @@ export async function executeWebsiteCapture(
       );
 
       if (options.mode === 'full-page' && !singleTarget) {
+        // Overflowing carousels and off-screen menus must not widen the exported canvas.
+        pageDims = { width: window.innerWidth, height: getFullPageDimensions().height };
         traversal.root.geometry.x = 0;
         traversal.root.geometry.y = 0;
         traversal.root.geometry.width = pageDims.width;
@@ -269,6 +279,10 @@ export async function executeWebsiteCapture(
       combinedStats = traversal.stats;
     }
 
+    machine.throwIfCancelled();
+    const tiles = canRecord && options.browserReference
+      ? await captureReference(machine, fullPage, pageDims.height, warnings) : [];
+    if (canRecord && options.browserReference) await requestVisual('stop').catch(() => {});
     machine.throwIfCancelled();
     machine.transition('EXTRACTING_ASSETS', 68, 'Processing images, SVGs, and backgrounds...');
 
@@ -332,6 +346,13 @@ export async function executeWebsiteCapture(
     };
 
     const designDocument = convertCaptureToDesign(rawDocument);
+    if (fullPage || options.mode === 'visible-viewport') {
+      designDocument.root.clipping = !fullPage || tiles.length > 0 ||
+        getComputedStyle(document.documentElement).overflowX === 'hidden' ||
+        ['hidden', 'clip'].includes(getComputedStyle(document.body).overflowX);
+      designDocument.root.layoutMode = 'NONE';
+    }
+    attachVisualLayers(designDocument, tiles, motion);
 
     machine.transition('FINALIZING', 96, 'Validating visual fidelity & finalizing package...');
     machine.transition('COMPLETED', 100, 'Capture completed!');

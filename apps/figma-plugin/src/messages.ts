@@ -54,6 +54,7 @@ export interface ImportSummaryReport {
   textWrappingMismatches: TextWrappingMismatchRecord[];
   importErrors: NodeImportErrorRecord[];
   warnings: string[];
+  prototypeReady: boolean;
   durationMs: number;
 }
 
@@ -69,6 +70,7 @@ export type UiToPluginMessage =
   | { type: 'RESIZE_UI'; width: number; height: number };
 
 export type PluginToUiMessage =
+  | { type: 'CANVAS_CAPTURE'; name: string; bytes: Uint8Array }
   | { type: 'IMPORT_PROGRESS'; payload: ImportProgressPayload }
   | { type: 'IMPORT_COMPLETE'; report: ImportSummaryReport }
   | { type: 'IMPORT_ERROR'; error: string }

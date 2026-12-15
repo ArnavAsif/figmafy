@@ -1,0 +1,96 @@
+import { base64ToUint8Array } from '@web2figma/asset-manager';
+import type { DesignNode, TypographyStyle } from '@web2figma/shared-schema';
+import faces from 'virtual:figmafy-outlines';
+
+type Style = (type?: TypographyStyle) => { fontName: { family: string; style: string; postscript: string } };
+
+// Figma uses the cached glyph paths to paint pasted text before editing.
+// Keep the source string, style runs and UTF-16 indices on the native TEXT layer.
+export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
+  const cache = new Map<string, number>();
+  return (node: DesignNode, style: Style) => {
+    const text = node.text ?? '';
+    const t = node.typography;
+    const size = t?.fontSize ?? 16;
+    const lineHeight = t?.lineHeightPx || size * (t?.lineHeightPercent ?? 120) / 100;
+    const fonts = new Map<string, object>();
+    const items = [];
+    let index = 0;
+    for (const char of text) {
+      const run = node.textRuns?.find(r => index >= r.start && index < r.end)?.typography ?? t;
+      const weight = Math.max(400, Math.min(700, Math.round((run?.fontWeight ?? 400) / 100) * 100));
+      const face = faces[weight]!;
+      const letter = run?.textTransform === 'UPPER' ? char.toUpperCase()
+        : run?.textTransform === 'LOWER' ? char.toLowerCase() : char;
+      const outline = face[/\s/.test(char) ? ' ' : letter];
+      // Avoid partial words for scripts that need a different shaper.
+      if (!outline) return undefined;
+      const key = style(run).fontName;
+      fonts.set(key.family + '\0' + key.style, {
+        key, fontLineHeight: 1.2, fontWeight: run?.fontWeight ?? 400, fontStyle: run?.fontStyle ?? 'NORMAL',
+      });
+      const fontSize = run?.fontSize ?? size;
+      const width = outline.advance * fontSize + (run?.letterSpacingPx ?? 0);
+      items.push({ index, char, fontSize, width, outline });
+      index += char.length;
+    }
+    if (!items.length) return undefined;
+    const lines: { start: number; end: number; width: number }[] = [];
+    const wrap = !t?.isSingleLine && t?.expectedLineCount !== 1 && t?.whiteSpace !== 'nowrap';
+    for (let start = 0; start < items.length;) {
+      let end = start, width = 0, lastBreak = start, breakWidth = 0;
+      while (end < items.length) {
+        const item = items[end]!;
+        if (item.char === '\n') { end++; break; }
+        if (/\s/.test(item.char)) {
+          lastBreak = end + 1;
+          breakWidth = width;
+        } else if (wrap && width + item.width > node.width + 1 && lastBreak > start) {
+          end = lastBreak;
+          width = breakWidth;
+          break;
+        }
+        width += item.width;
+        end++;
+      }
+      lines.push({ start, end, width });
+      start = end;
+    }
+
+    const offsets = new Array<number>(text.length).fill(0);
+    const glyphs = [];
+    const space = node.height - lines.length * lineHeight;
+    const top = t?.textAlignVertical === 'CENTER' ? space / 2 : t?.textAlignVertical === 'BOTTOM' ? space : 0;
+    const baselines = [];
+    for (const [i, line] of lines.entries()) {
+      const free = node.width - line.width;
+      const x = t?.textAlignHorizontal === 'CENTER' ? free / 2 : t?.textAlignHorizontal === 'RIGHT' ? free : 0;
+      const lineY = top + i * lineHeight;
+      const lineAscent = lineHeight / 2 + size * 0.36;
+      const y = lineY + lineAscent;
+      baselines.push({
+        firstCharacter: items[line.start]!.index, endCharacter: items[line.end]?.index ?? text.length,
+        position: { x, y }, lineY, lineHeight, lineAscent, width: line.width,
+      });
+      let cursor = 0;
+      for (const item of items.slice(line.start, line.end)) {
+        offsets[item.index] = cursor;
+        if (item.char === '\n') continue;
+        const { path, advance } = item.outline;
+        let commandsBlob = cache.get(path);
+        if (commandsBlob === undefined) {
+          commandsBlob = blobs.push({ bytes: base64ToUint8Array(path) }) - 1;
+          cache.set(path, commandsBlob);
+        }
+        glyphs.push({ commandsBlob, position: { x: x + cursor, y }, advance,
+          firstCharacter: item.index, fontSize: item.fontSize, rotation: 0 });
+        cursor += item.width;
+      }
+    }
+    return {
+      layoutSize: { x: node.width, y: node.height }, glyphs, baselines, fontMetaData: [...fonts.values()],
+      logicalIndexToCharacterOffsetMap: offsets, derivedLines: lines.map(() => ({ directionality: 'LTR' })),
+      truncationStartIndex: -1, truncatedHeight: -1,
+    };
+  };
+}

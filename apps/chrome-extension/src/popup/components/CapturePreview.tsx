@@ -6,13 +6,14 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   FileJson,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { exportDesignToZip, uint8ArrayToBase64 } from '@web2figma/asset-manager';
 import type { PixelComparisonSummary, Web2FigmaDocument } from '@web2figma/shared-schema';
-import { computeVisualPixelComparison } from '../../capture/visualDiff.js';
+import { computeVisualPixelComparison, figmaThumbnail } from '../../capture/visualDiff.js';
 import type { ExtensionMessage } from '../../utils/messages.js';
 
 interface CapturePreviewProps {
@@ -20,14 +21,15 @@ interface CapturePreviewProps {
   onRecapture: () => void;
 }
 
-function buildSafeFilename(domain: string, ext: 'json' | 'zip'): string {
+function buildSafeFilename(domain: string, ext: 'json' | 'zip' | 'fig'): string {
   const cleanDomain = (domain || 'website').replace(/[^a-z0-9.-]/gi, '-').slice(0, 40);
   const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
   return `figmafy-${cleanDomain}-${stamp}.${ext}`;
 }
 
 export function CapturePreview({ document: doc, onRecapture }: CapturePreviewProps) {
-  const [busyExport, setBusyExport] = useState<'json' | 'zip' | 'copy' | null>(null);
+  const [busyExport, setBusyExport] = useState<'json' | 'zip' | 'copy' | 'fig' | 'paste' | null>(null);
+  const [showPlugin, setShowPlugin] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'success' | 'danger'; text: string } | null>(
     null,
   );
@@ -79,6 +81,49 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
     };
   }, [doc]);
 
+  const handleFigmaExport = async (mode: 'fig' | 'paste') => {
+    setBusyExport(mode);
+    setFeedback(null);
+    try {
+      let report: { missing: number; rasterized: number };
+      let text: string;
+      if (mode === 'paste') {
+        if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+          throw new Error('HTML clipboard access is unavailable.');
+        }
+        // Start the clipboard write during the click, even for slow image conversions.
+        const result = import('../../export/figma.js').then(({ figmaClipboard }) => figmaClipboard(doc));
+        const html = result.then(({ html }) => new Blob([html], { type: 'text/html' }));
+        await navigator.clipboard.write([new ClipboardItem({ 'text/html': html })]);
+        report = await result;
+        text = 'Copied. Paste onto a Figma Design canvas with Ctrl+V or Cmd+V.';
+      } else {
+        const { figmaFile } = await import('../../export/figma.js');
+        const file = await figmaFile(doc, figmaThumbnail(doc.root));
+        report = file;
+        const filename = buildSafeFilename(doc.metadata.domain, 'fig');
+        // A local Blob avoids the size limit on Chrome extension messages.
+        const url = URL.createObjectURL(new Blob([file.bytes], { type: 'application/octet-stream' }));
+        try {
+          await chrome.downloads.download({ url, filename, saveAs: true });
+        } finally {
+          URL.revokeObjectURL(url);
+        }
+        text = 'Drag the .fig file into Figma Drafts to open it as a new design.';
+      }
+      if (report.rasterized) text += ` ${report.rasterized} complex SVG(s) saved as images.`;
+      if (report.missing) text += ` ${report.missing} image(s) could not be embedded.`;
+      setFeedback({ kind: 'success', text });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setFeedback({ kind: 'danger', text: mode === 'paste'
+        ? `Copy failed. Retry with the popup focused or download .fig. ${message}`
+        : `Download failed. ${message}` });
+    } finally {
+      setBusyExport(null);
+    }
+  };
+
   const handleDownloadJson = async () => {
     setBusyExport('json');
     setFeedback(null);
@@ -111,19 +156,16 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
     setFeedback(null);
     try {
       const zipBytes = await exportDesignToZip(doc);
-      const dataUrl = `data:application/zip;base64,${uint8ArrayToBase64(zipBytes)}`;
       const filename = buildSafeFilename(doc.metadata.domain, 'zip');
-
-      const resp = await chrome.runtime.sendMessage({
-        type: 'DOWNLOAD_EXPORT',
-        filename,
-        dataUrl,
-      } satisfies ExtensionMessage);
-
-      if (!resp?.ok) throw new Error(resp?.error ?? 'Download failed.');
+      const url = URL.createObjectURL(new Blob([zipBytes as BlobPart], { type: 'application/zip' }));
+      try {
+        await chrome.downloads.download({ url, filename, saveAs: true });
+      } finally {
+        URL.revokeObjectURL(url);
+      }
       setFeedback({
         kind: 'success',
-        text: `Saved ${filename} with design.json, metadata.json, and assets/.`,
+        text: `Saved ${filename} - open Figmafy and choose this ZIP inside the plugin.`,
       });
     } catch (err) {
       setFeedback({
@@ -319,7 +361,7 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
       )}
 
       {feedback && (
-        <div className={`alert ${feedback.kind}`}>
+        <div role="status" className={`alert ${feedback.kind}`}>
           {feedback.kind === 'success' ? <Check size={15} /> : <AlertTriangle size={15} />}
           <span>{feedback.text}</span>
         </div>
@@ -328,37 +370,80 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
       <div className="export-actions">
         <button
           type="button"
-          className="btn btn-primary"
+          className="btn btn-primary full-span"
           disabled={busyExport !== null}
           onClick={handleDownloadZip}
         >
           <Archive size={15} />
-          {busyExport === 'zip' ? 'Packaging ZIP...' : 'Download ZIP'}
+          {busyExport === 'zip' ? 'Packaging ZIP...' : 'Download ZIP for Figmafy plugin'}
         </button>
-
+        <p className="hint-text full-span" style={{ margin: 0 }}>
+          Open Plugins &gt; Development &gt; Figmafy. Keep it open and drop ZIPs inside the plugin. Without Figmafy, a canvas drop may create a code layer.
+        </p>
+        {doc.assets['browser-motion'] && (
+          <p className="hint-text full-span">Motion GIF ready. Use Present in Figma to play.</p>
+        )}
+        {doc.assets['browser-tile-0'] && (
+          <p className="hint-text full-span">Hide &quot;Browser reference&quot; in Layers to see the editable design.</p>
+        )}
         <button
           type="button"
           className="btn btn-secondary"
           disabled={busyExport !== null}
-          onClick={handleDownloadJson}
+          onClick={() => handleFigmaExport('paste')}
         >
-          <FileJson size={15} />
-          {busyExport === 'json' ? 'Exporting...' : 'Download JSON'}
+          <Copy size={15} />
+          {busyExport === 'paste' ? 'Copying...' : 'Copy to Figma'}
         </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          disabled={busyExport !== null}
+          onClick={() => handleFigmaExport('fig')}
+        >
+          <Download size={15} />
+          {busyExport === 'fig' ? 'Preparing...' : 'Download .fig'}
+        </button>
+        <p className="hint-text full-span" style={{ margin: 0 }}>
+          Use Ctrl+V or Cmd+V in an open design. A .fig file opens as a new design in Drafts.
+        </p>
+        <button
+          type="button"
+          className="accordion-trigger full-span"
+          aria-expanded={showPlugin}
+          onClick={() => setShowPlugin((v) => !v)}
+        >
+          JSON exports
+          {showPlugin ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </button>
+        {showPlugin && (
+          <div className="export-actions full-span">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={busyExport !== null}
+              onClick={handleDownloadJson}
+            >
+              <FileJson size={15} />
+              {busyExport === 'json' ? 'Exporting...' : 'Download JSON'}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-secondary full-span"
+              disabled={busyExport !== null}
+              onClick={handleCopyJson}
+            >
+              <Copy size={15} />
+              {busyExport === 'copy' ? 'Copying...' : 'Copy Design JSON for Plugin'}
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
           className="btn btn-secondary full-span"
           disabled={busyExport !== null}
-          onClick={handleCopyJson}
-        >
-          <Copy size={15} />
-          {busyExport === 'copy' ? 'Copying...' : 'Copy Design JSON for Plugin'}
-        </button>
-
-        <button
-          type="button"
-          className="btn btn-secondary full-span"
           onClick={onRecapture}
         >
           <RefreshCw size={14} />

@@ -267,6 +267,9 @@ export async function prepareFullPageForCapture(
       revealedElements,
       restoreLazyImages,
     };
+  } catch (err) {
+    restoreLazyImages();
+    throw err;
   } finally {
     removeScrollOverride();
   }

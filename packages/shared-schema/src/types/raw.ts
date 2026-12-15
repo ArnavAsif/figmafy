@@ -54,6 +54,8 @@ export interface CaptureOptions {
   includeBordersAndShadows: boolean;
   captureLinksAndButtons: boolean;
   /** Advanced v1.1+ capture controls */
+  recordMotion?: boolean;
+  browserReference?: boolean;
   pauseAnimations?: boolean;
   animationMode?: AnimationCaptureMode;
   waitForFontsAndImages?: boolean;

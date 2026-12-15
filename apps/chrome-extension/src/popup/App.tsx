@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { startVisualCapture } from './visualCapture.js';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ChevronDown,
@@ -78,6 +79,10 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
   const [capturedDoc, setCapturedDoc] = useState<Web2FigmaDocument | null>(null);
 
+  const visualController = useRef<AbortController | null>(null);
+  const canRecord = options.viewportPreset === 'current' &&
+    (options.mode === 'full-page' || options.mode === 'visible-viewport');
+
   // Sync theme to document root
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -126,10 +131,19 @@ export function App() {
 
     const listener = (msg: ExtensionMessage) => {
       if (msg.type === 'CAPTURE_PROGRESS') {
-        setProgress(msg.progress);
-        if (msg.progress.stage === 'COMPLETED') {
-          setStatus('completed');
-        }
+        // The capture is exportable only after the complete document has arrived.
+        setProgress(msg.progress.stage === 'COMPLETED'
+          ? { ...msg.progress, message: 'Receiving captured layers and images...' }
+          : msg.progress);
+      } else if (msg.type === 'CAPTURE_READY' && !visualController.current) {
+        // The popup may have reopened in the middle of a full-page capture.
+        chrome.runtime.sendMessage({ type: 'GET_CAPTURE_STATE' } satisfies ExtensionMessage)
+          .then(({ state }) => {
+            if (state?.document && state.status === 'completed') {
+              setCapturedDoc(state.document);
+              setStatus('completed');
+            }
+          }).catch(() => {});
       } else if (msg.type === 'SECTION_CAPTURE_COMPLETE') {
         setCapturedDoc(msg.document);
         setStatus('completed');
@@ -187,13 +201,20 @@ export function App() {
     setStatus('capturing');
     setProgress({ stage: 'PREPARING', percent: 3, message: 'Starting capture...' });
 
+    const controller = new AbortController();
+    visualController.current = controller;
     try {
+      if (canRecord && (options.recordMotion || options.browserReference)) {
+        await startVisualCapture(tabInfo.tabId, controller.signal);
+      }
+      if (controller.signal.aborted) return;
       const resp = await chrome.runtime.sendMessage({
         type: 'REQUEST_CAPTURE',
         tabId: tabInfo.tabId,
         options,
       } satisfies ExtensionMessage);
 
+      if (controller.signal.aborted) return;
       if (!resp?.ok || !resp.document) {
         setStatus('error');
         setError(resp?.error ?? 'Capture failed.');
@@ -203,12 +224,17 @@ export function App() {
       setCapturedDoc(resp.document);
       setStatus('completed');
     } catch (err) {
+      if (controller.signal.aborted) return;
       setStatus('error');
       setError(err instanceof Error ? err.message : 'Unexpected capture error.');
+    } finally {
+      controller.abort();
+      if (visualController.current === controller) visualController.current = null;
     }
   };
 
   const handleCancel = async () => {
+    visualController.current?.abort();
     await chrome.runtime.sendMessage({
       type: 'CANCEL_CAPTURE',
       tabId: tabInfo?.tabId,
@@ -464,6 +490,24 @@ export function App() {
                   ))}
                 </select>
               </div>
+              {canRecord && (
+                <div style={{ marginTop: 10 }}>
+                  <label className="checkbox-item">
+                    <input type="checkbox" checked={!!options.recordMotion}
+                      onChange={(e) => persistOptions({ ...options, recordMotion: e.target.checked })} />
+                    Record motion - 4s GIF of visible changes
+                  </label>
+                  <label className="checkbox-item">
+                    <input type="checkbox" checked={!!options.browserReference}
+                      onChange={(e) => persistOptions({ ...options, browserReference: e.target.checked })} />
+                    Browser reference - screenshot over editable layers
+                  </label>
+                  <p className="hint-text">
+                    Keep this popup open. Motion records the starting view before scrolling.
+                    Hide the reference layer to edit. Use Present in Figma for playback.
+                  </p>
+                </div>
+              )}
               {options.captureState && options.captureState !== 'current' && (
                 <p className="hint-text">
                   Gives a 3-second countdown so you can safely open/hover the element on the page

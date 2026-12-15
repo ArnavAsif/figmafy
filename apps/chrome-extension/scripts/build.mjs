@@ -1,3 +1,4 @@
+import { textOutlines } from './textOutlines.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -31,7 +32,7 @@ await build({
   configFile: false,
   root: rootDir,
   base: './',
-  plugins: [react()],
+  plugins: [react(), textOutlines()],
   resolve: sharedResolve,
   build: {
     outDir: distDir,

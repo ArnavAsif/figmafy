@@ -15,6 +15,23 @@ function postToUi(message: PluginToUiMessage): void {
   figma.ui.postMessage(message);
 }
 
+// Claim only Figmafy packages. Returning false synchronously prevents the
+// default ZIP-to-code-layer import while we read the bytes asynchronously.
+let dropQueue = Promise.resolve();
+figma.on('drop', ({ files }) => {
+  if (!files.length || !files.every(file => /^figmafy-.*\.(zip|json)$/i.test(file.name))) return true;
+  for (const file of files) {
+    dropQueue = dropQueue.then(async () => {
+      try {
+        postToUi({ type: 'CANVAS_CAPTURE', name: file.name, bytes: await file.getBytesAsync() });
+      } catch {
+        figma.notify('Could not read ' + file.name + '. Choose it inside Figmafy.', { error: true });
+      }
+    });
+  }
+  return false;
+});
+
 figma.ui.onmessage = async (msg: UiToPluginMessage) => {
   if (!msg || typeof msg !== 'object') return;
 

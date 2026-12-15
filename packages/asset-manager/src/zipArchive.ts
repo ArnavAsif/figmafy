@@ -4,6 +4,7 @@ import {
   sanitizeSvgMarkup,
   validateWeb2FigmaDocument,
   type AssetManifestEntry,
+  type DesignNode,
   type Web2FigmaDocument,
 } from '@web2figma/shared-schema';
 import { parseDataUri } from './encoding.js';
@@ -56,7 +57,7 @@ export async function exportDesignToZip(doc: Web2FigmaDocument): Promise<Uint8Ar
       const relPath = `assets/${fileName}`;
       assetsFolder.file(fileName, cleanSvg);
       cleanEntry.zipPath = relPath;
-      cleanEntry.svgMarkup = cleanSvg; // Keep lightweight SVG inline as well for convenience
+      cleanEntry.svgMarkup = undefined;
       cleanEntry.dataUri = undefined;
       cleanEntry.lifecycleStatus = 'PACKAGED';
     } else if (entry.dataUri && assetsFolder) {
@@ -79,12 +80,24 @@ export async function exportDesignToZip(doc: Web2FigmaDocument): Promise<Uint8Ar
     strippedAssets[assetId] = cleanEntry;
   }
 
+  // Shared SVGs can be used by hundreds of layers. Keep a single copy in assets/.
+  const stripSharedMarkup = (node: DesignNode): DesignNode => ({
+    ...node,
+    svgMarkup: node.svgAssetId && doc.assets[node.svgAssetId]?.svgMarkup === node.svgMarkup
+      ? undefined : node.svgMarkup,
+    children: node.children.map(stripSharedMarkup),
+  });
   const zipDocument: Web2FigmaDocument = {
     ...doc,
+    root: stripSharedMarkup(doc.root),
     assets: strippedAssets,
   };
 
-  zip.file('design.json', JSON.stringify(zipDocument, null, 2));
+  const designJson = JSON.stringify(zipDocument);
+  if (new TextEncoder().encode(designJson).byteLength > MAX_SINGLE_FILE_BYTES) {
+    throw new Error('Design exceeds the ZIP import limit. Capture a smaller section or export JSON.');
+  }
+  zip.file('design.json', designJson);
   zip.file(
     'metadata.json',
     JSON.stringify(
