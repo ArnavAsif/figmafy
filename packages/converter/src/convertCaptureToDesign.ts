@@ -19,6 +19,7 @@ import { buildQualityReport } from './fidelityValidator.js';
 import { detectCssBorderTriangle } from './clipPathMapper.js';
 import { isVisibleColor, parseCssColor } from './colorParser.js';
 import { mapLayout } from './layoutMapper.js';
+import { svgBackground } from './svgBackground.js';
 import {
   assignRepeatedSiblingNames,
   buildLayerName,
@@ -162,7 +163,13 @@ function convertRawNode(
   }
 
   const styles = mapVisualStyles(raw, options, warnings);
-  const nodeType = isRoot ? 'FRAME' : classifyNodeType(raw, styles);
+  const backgroundId = raw.backgroundAssetId;
+  const markup = backgroundId && rawAssets[backgroundId]?.svgMarkup;
+  const icon = options.includeSvgs && options.includeBackgroundImages && !raw.media && backgroundId && markup
+    && !(raw.isPseudo && parentHasAutoLayout && styles.fills.length === 1)
+    && styles.fills.filter(f => f.type !== 'SOLID').length === 1
+    ? svgBackground(raw, markup, backgroundId) : null;
+  const nodeType = isRoot || icon ? 'FRAME' : classifyNodeType(raw, styles);
   const name = isRoot
     ? raw.elementId || 'Captured Page'
     : buildLayerName(raw, nodeType);
@@ -199,6 +206,17 @@ function convertRawNode(
   const isAbsInAutoLayout =
     parentHasAutoLayout && (posMode === 'ABSOLUTE' || posMode === 'FIXED');
   const strategy = resolveStrategy(styles.unsupportedCss);
+
+  // A plain pseudo-icon needs no extra container when it fits its CSS box.
+  if (icon && raw.isPseudo && !raw.text && styles.fills.length === 1 && !styles.strokes.length &&
+      !styles.effects.length && !styles.rotation && !parentHasAutoLayout &&
+      icon.x >= 0 && icon.y >= 0 && icon.x + icon.width <= width && icon.y + icon.height <= height) {
+    return {
+      ...icon, id: raw.id, name: name + ' Icon', x: relX + icon.x, y: relY + icon.y,
+      opacity: styles.opacity, layoutPositioning: undefined,
+      metadata: { sourceTag: raw.tag, isPseudo: raw.isPseudo, positionMode: posMode },
+    };
+  }
 
   // Rich-text consolidation for inline-formatted paragraphs/headings (e.g. <p>Hello <strong>world</strong></p>,
   // or <h1><span style="background-clip:text;background-image:linear-gradient(...)">AI built for finance,</span> without sacrificing control</h1>)
@@ -844,7 +862,7 @@ function convertRawNode(
     orderedRawChildren = sortByVisualStackingOrder(orderedRawChildren);
   }
 
-  const convertedChildren: DesignNode[] = [];
+  const convertedChildren: DesignNode[] = icon ? [icon] : [];
   for (const child of orderedRawChildren) {
     const converted = convertRawNode(
       child,
@@ -877,7 +895,8 @@ function convertRawNode(
     (c) => c.type === 'TEXT' && !c.metadata?.isPseudo && Boolean(c.text?.trim()),
   );
 
-  if (directText && !hasNonPseudoTextChild) {
+  const hiddenIconLabel = icon && parseCssColor(raw.typography.color)?.a === 0;
+  if (directText && !hiddenIconLabel && !hasNonPseudoTextChild) {
     const cleanLabel = sanitizeText(directText);
     const innerWidth = Math.max(1, round2(width - layout.padding.left - layout.padding.right));
     const innerHeight = Math.max(1, round2(height - layout.padding.top - layout.padding.bottom));
@@ -1037,12 +1056,12 @@ function convertRawNode(
     ...(styles.rotation !== 0 ? { rotation: styles.rotation } : {}),
     ...(styles.blendMode !== 'PASS_THROUGH' ? { blendMode: styles.blendMode } : {}),
     reconstructionStrategy: strategy,
-    fills: styles.fills,
+    fills: icon ? styles.fills.filter(f => f.type !== 'IMAGE') : styles.fills,
     strokes: styles.strokes,
     effects: styles.effects,
     opacity: styles.opacity,
     cornerRadius: styles.cornerRadius,
-    clipping: isRoot ? false : styles.clipping,
+    clipping: isRoot ? false : Boolean(icon) || styles.clipping,
     layoutMode: layout.layoutMode,
     primaryAxisSizingMode: layout.primaryAxisSizingMode,
     counterAxisSizingMode: layout.counterAxisSizingMode,

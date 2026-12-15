@@ -5,6 +5,7 @@ import { editableShapes, type SvgShape } from './figmaVectors.js';
 interface ImageRef {
   hash: Uint8Array;
   dataBlob?: number;
+  animatedImage?: ImageRef;
 }
 
 async function rasterize(blob: Blob, width?: number, height?: number): Promise<Uint8Array> {
@@ -64,11 +65,7 @@ export async function collectImages(doc: Web2FigmaDocument, clipboard: boolean) 
   const unique = new Map<string, ImageRef>();
   const files: Record<string, Uint8Array> = {};
   const blobs: { bytes: Uint8Array }[] = [];
-  // Decode in sequence so a large page doesn't create hundreds of canvases at once.
-  for (const [id, node] of needed) {
-    const bytes = await imageBytes(doc, id, node).catch(() => null);
-    if (!bytes) continue;
-    if (node.type === 'VECTOR') rasterized++;
+  async function storeImage(bytes: Uint8Array) {
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-1', bytes.slice()));
     const name = Array.from(hash, (b) => b.toString(16).padStart(2, '0')).join('');
     let ref = unique.get(name);
@@ -78,7 +75,22 @@ export async function collectImages(doc: Web2FigmaDocument, clipboard: boolean) 
       else files[`images/${name}`] = bytes;
       unique.set(name, ref);
     }
-    refs.set(id, ref);
+    return ref;
+  }
+  // Decode in sequence so a large page doesn't create hundreds of canvases at once.
+  for (const [id, node] of needed) {
+    const bytes = await imageBytes(doc, id, node).catch(() => null);
+    if (!bytes) continue;
+    if (node.type === 'VECTOR') rasterized++;
+    const ref = await storeImage(bytes);
+    if (bytes[0] === 71 && bytes[1] === 73 && bytes[2] === 70) {
+      // Figma uses a still image on the canvas and the original GIF in Present.
+      const png = await rasterize(new Blob([bytes.slice()], { type: 'image/gif' })).catch(() => null);
+      const poster = png ? await storeImage(png) : ref;
+      refs.set(id, { ...poster, animatedImage: ref });
+    } else {
+      refs.set(id, ref);
+    }
   }
   return { refs, files, blobs, vectors, rasterized, missing: needed.size - refs.size };
 }

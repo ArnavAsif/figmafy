@@ -126,6 +126,9 @@ describe('plugin-free Figma exports', () => {
     const copy = await figmaClipboard(doc);
     const clipboard = decodeFigmaData(parseClipboardHtml(copy.html).fig).message;
     for (const nodes of [parseFigBuffer(file.bytes.buffer).nodeChanges, clipboard.nodeChanges!]) {
+      expect(nodes.find(node => node.type === 'CANVAS')).toMatchObject({
+        prototypeStartNodeID: nodes.find(node => node.type === 'FRAME')!.guid,
+      });
       expect(nodes.find((node) => node.type === 'FRAME')).toMatchObject({
         prototypeStartingPoint: { name: doc.root.name },
       });

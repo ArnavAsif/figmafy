@@ -380,8 +380,13 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
         <p className="hint-text full-span" style={{ margin: 0 }}>
           Open Plugins &gt; Development &gt; Figmafy. Keep it open and drop ZIPs inside the plugin. Without Figmafy, a canvas drop may create a code layer.
         </p>
-        {doc.assets['browser-motion'] && (
+        {doc.assets['browser-motion'] ? (
           <p className="hint-text full-span">Motion GIF ready. Use Present in Figma to play.</p>
+        ) : (
+          <p className="hint-text full-span">
+            {doc.warnings.find(w => w.message.startsWith('Motion skipped.'))?.message ??
+              'No motion recorded. Use Current Tab and enable Record motion to capture playback.'}
+          </p>
         )}
         {doc.assets['browser-tile-0'] && (
           <p className="hint-text full-span">Hide &quot;Browser reference&quot; in Layers to see the editable design.</p>

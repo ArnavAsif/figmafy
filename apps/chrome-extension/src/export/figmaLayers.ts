@@ -30,9 +30,12 @@ function paints(fills: Paint[], refs: ImageRefs) {
     if (fill.type === 'SOLID') {
       result.push(solid(fill.color, fill.opacity));
     } else if (fill.type === 'IMAGE') {
-      const image = refs.get(fill.imageAssetId);
-      if (image) result.push({
+      const ref = refs.get(fill.imageAssetId);
+      if (!ref) continue;
+      const { animatedImage, ...image } = ref;
+      result.push({
         ...common, image, transform: identity, scale: 1,
+        ...(animatedImage && { animatedImage, animationFrame: 0 }),
         imageScaleMode: fill.scaleMode === 'CROP' ? 'FILL' : fill.scaleMode,
       });
     } else {
@@ -144,16 +147,18 @@ export function figmaLayers(
   vectors = new Map<DesignNode, SvgShape[]>(),
 ) {
   const derivedText = createGlyphWriter(blobs);
+  const rootId = { sessionID: 1, localID: 1 };
   const nodeChanges: Record<string, unknown>[] = [
     { ...base, guid: documentId, type: 'DOCUMENT', name: 'Document', documentColorProfile: 'SRGB',
       containersSupportFillStrokeAndCorners: true },
     { ...base, guid: pageId, type: 'CANVAS', name: 'Page 1', pageType: 'DESIGN',
+      ...(root.type === 'FRAME' && { prototypeStartNodeID: rootId, prototypeBackgroundColor: pageColor }),
       parentIndex: { guid: documentId, position: '!' }, backgroundColor: pageColor, backgroundEnabled: true },
     { ...base, guid: { sessionID: 0, localID: 2 }, type: 'CANVAS', name: 'Internal Only Canvas',
       parentIndex: { guid: documentId, position: '"' }, internalOnly: true },
   ];
   function append(node: DesignNode, parent: typeof pageId, index: number) {
-    const guid = { sessionID: 1, localID: nodeChanges.length - 2 };
+    const guid = node === root ? rootId : { sessionID: 1, localID: nodeChanges.length - 2 };
     // Fixed-width keys preserve paint order even for hundreds of siblings.
     const position = index.toString(36).padStart(6, '0');
     const shapes = vectors.get(node);

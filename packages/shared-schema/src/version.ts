@@ -3,4 +3,4 @@
  * Kept strictly separate from `SCHEMA_VERSION` (internal Design JSON schema version).
  */
 export const APP_NAME = 'Figmafy';
-export const APP_VERSION = '1.8.0';
+export const APP_VERSION = '1.8.1';

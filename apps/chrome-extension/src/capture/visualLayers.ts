@@ -11,23 +11,64 @@ export async function requestVisual(kind: VisualRequest['kind'], cropTop?: numbe
   return response.slice as VisualSlice | null;
 }
 
+// Prefer an actual running effect over guessing from CSS class names. Only
+// move the page on full-page captures, after a static first sample.
+function offscreenMotionTarget() {
+  const candidates = new Set<Element>();
+  for (const animation of document.getAnimations?.() ?? []) {
+    const target = (animation.effect as KeyframeEffect | null)?.target;
+    if (target && animation.playState === 'running') candidates.add(target);
+  }
+  for (const video of document.querySelectorAll('video')) {
+    if (!video.paused || video.autoplay) candidates.add(video);
+  }
+  for (const element of document.querySelectorAll<SVGElement>('svg animate, svg animateTransform, svg animateMotion')) {
+    if (element.ownerSVGElement) candidates.add(element.ownerSVGElement);
+  }
+  for (const element of candidates) {
+    const rect = element.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1 || rect.right <= 0 || rect.left >= window.innerWidth) continue;
+    if (rect.bottom <= 0 || rect.top >= window.innerHeight) return element;
+  }
+  return null;
+}
+
 export async function recordMotion(machine: CaptureStateMachine, fullPage: boolean, warnings: CaptureWarning[]) {
   const { scrollX, scrollY } = window;
+  let moved = false;
   machine.transition('PREPARING', 8, 'Recording visible motion for 4 seconds, then encoding GIF…');
   try {
-    const motion = await requestVisual('motion');
-    if (!motion) throw new Error('No visible motion detected during the 4-second sample.');
-    if (window.scrollX !== scrollX || window.scrollY !== scrollY) {
+    let motion = await requestVisual('motion');
+    machine.throwIfCancelled();
+    let x = scrollX, y = scrollY;
+    if (!motion && fullPage && window.scrollX === x && window.scrollY === y) {
+      const target = offscreenMotionTarget();
+      if (target) {
+        machine.transition('PREPARING', 9, 'Checking another animated section for 4 seconds...');
+        moved = true;
+        window.scrollTo({ top: y + target.getBoundingClientRect().top - window.innerHeight / 4, behavior: 'instant' });
+        await new Promise(resolve => setTimeout(resolve, 250));
+        machine.throwIfCancelled();
+        x = window.scrollX;
+        y = window.scrollY;
+        motion = await requestVisual('motion');
+      }
+    }
+    if (window.scrollX !== x || window.scrollY !== y) {
       throw new Error('Page moved while recording. Keep the viewport still and try again.');
     }
+    if (!motion) throw new Error('No movement detected. Start capture with the animation visible and playing.');
     if (fullPage) {
-      motion.x += scrollX;
-      motion.y += scrollY;
+      motion.x += x;
+      motion.y += y;
     }
     return motion;
   } catch (err) {
+    machine.throwIfCancelled();
     warnings.push({ code: 'VISUAL_MISMATCH', message: 'Motion skipped. ' + String(err) });
     return null;
+  } finally {
+    if (moved) window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
   }
 }
 

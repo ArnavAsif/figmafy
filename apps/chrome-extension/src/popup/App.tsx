@@ -503,10 +503,13 @@ export function App() {
                     Browser reference - screenshot over editable layers
                   </label>
                   <p className="hint-text">
-                    Keep this popup open. Motion records the starting view before scrolling.
+                    Keep this popup open. Motion records one area. Full Page checks another animated section if the first view is still.
                     Hide the reference layer to edit. Use Present in Figma for playback.
                   </p>
                 </div>
+              )}
+              {!canRecord && (
+                <p className="hint-text">For motion recording, choose Current Tab with Full Page or Viewport.</p>
               )}
               {options.captureState && options.captureState !== 'current' && (
                 <p className="hint-text">

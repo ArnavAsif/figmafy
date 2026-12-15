@@ -346,6 +346,41 @@ export function extractInlineSvg(
   const width = Math.max(1, Math.round(rect.width || 24));
   const height = Math.max(1, Math.round(rect.height || 24));
 
+  // External CSS disappears when an inline icon leaves its page. Freeze the
+  // rendered paints, including CSS transitions, on the individual shapes.
+  const selector = 'g,path,rect,circle,ellipse,line,polygon,polyline,use';
+  const shapes = svgEl.querySelectorAll(selector);
+  if (shapes.length <= 128 && !svgEl.querySelector('style')) {
+    const copies = clone.querySelectorAll<SVGElement>(selector);
+    shapes.forEach((shape, index) => {
+      if (shape.closest('defs,mask,clipPath,symbol')) return;
+      const computed = window.getComputedStyle(shape);
+      const copy = copies[index]!;
+      for (const key of ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
+        'fill-opacity', 'stroke-opacity', 'fill-rule', 'opacity']) {
+        const value = computed.getPropertyValue(key);
+        if (value && !value.includes('url(')) {
+          copy.style.removeProperty(key);
+          copy.setAttribute(key, value);
+        }
+      }
+      // CSS transforms use a separate origin, while SVG matrix() includes it.
+      if (computed.transform?.startsWith('matrix(') && typeof DOMMatrix !== 'undefined') {
+        const [ox = 0, oy = 0] = computed.transformOrigin.split(' ').map(parseFloat);
+        if (Number.isFinite(ox) && Number.isFinite(oy)) {
+          const matrix = new DOMMatrix().translate(ox, oy)
+            .multiply(new DOMMatrix(computed.transform)).translate(-ox, -oy);
+          copy.style.removeProperty('transform');
+          copy.style.removeProperty('transform-origin');
+          copy.removeAttribute('transform-origin');
+          copy.setAttribute('transform', matrix.toString());
+        }
+      }
+      if (!copy.style.length) copy.removeAttribute('style');
+      if (computed.display === 'none' || computed.visibility === 'hidden') copy.remove();
+    });
+  }
+
   if (!clone.getAttribute('xmlns')) {
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   }

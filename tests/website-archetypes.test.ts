@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from 'vitest';
 import { figmaLayers } from '../apps/chrome-extension/src/export/figmaLayers.js';
+import { collectImages } from '../apps/chrome-extension/src/export/figmaImages.js';
 import { exportDesignToZip, importDesignFromZip } from '@web2figma/asset-manager';
 import {
   DEFAULT_CAPTURE_OPTIONS,
@@ -155,6 +156,32 @@ beforeEach(() => {
 });
 
 describe('Chrome Extension restrictions & 12 website archetype E2E tests', () => {
+  it('keeps a small centered SVG independent of its rounded button in native and ZIP imports', async () => {
+    const arrow = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="10" viewBox="0 0 42 37" fill="none">' +
+      '<path d="M24 3L39 18M39 18H3M39 18L24 34" stroke="#141414" stroke-width="5.24453"/></svg>';
+    document.body.innerHTML = `<a role="button" style="background-color:#efefef;color:transparent;
+      background-image:url(data:image/svg+xml;base64,${btoa(arrow)});background-position:50% 50%;
+      background-repeat:no-repeat;border-radius:16px">Explore</a>`;
+    assignRect(document.querySelector('a')!, 10, 20, 50, 50);
+    const design = await executeWebsiteCapture({
+      options: { ...DEFAULT_CAPTURE_OPTIONS, mode: 'visible-viewport' }, machine: new CaptureStateMachine(),
+    });
+    const button = design.root.children[0]!;
+    expect(button).toMatchObject({ type: 'FRAME', width: 50, height: 50, fills: [{ type: 'SOLID' }] });
+    expect(button.children).toHaveLength(1);
+    const icon = button.children[0]!;
+    expect(icon).toMatchObject({ type: 'VECTOR', x: 13, y: 20, width: 24, height: 10 });
+    for (const clipboard of [true, false]) {
+      const images = await collectImages(design, clipboard);
+      expect(images.vectors.get(icon)?.[0]?.weight).toBeCloseTo(5.24453 * 10 / 37);
+    }
+    const bundle = await importDesignFromZip(await exportDesignToZip(design));
+    const { createdNodes } = installMockFigmaApi();
+    await new FigmaDesignImporter().importDocument(bundle.document, bundle.binaryAssets,
+      bundle.svgAssets, DEFAULT_FIGMA_IMPORT_OPTIONS, () => {});
+    expect(createdNodes.find(n => n.svgSource)).toMatchObject({ x: 13, y: 20, width: 24, height: 10 });
+  });
+
   it('blocks restricted Chrome internal pages cleanly', () => {
     expect(checkUrlAccessibility('chrome://extensions').accessible).toBe(false);
     expect(checkUrlAccessibility('chrome-extension://abc/popup.html').accessible).toBe(false);
