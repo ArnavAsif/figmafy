@@ -91,6 +91,19 @@ function makeRawNode(overrides: Partial<RawElementNode> = {}): RawElementNode {
 }
 
 describe('converter CSS-to-Figma engine', () => {
+  it('keeps a single arrow at the end of a wrapping button row', () => {
+    const arrow = makeRawNode({ id: 'arrow' });
+    Object.assign(arrow.geometry, { x: 352.66, width: 50, height: 50 });
+    const row = makeRawNode({ children: [arrow] });
+    Object.assign(row.geometry, { width: 402.66, height: 50 });
+    Object.assign(row.layout, { display: 'flex', flexWrap: 'wrap', justifyContent: 'flow-end' });
+    expect(mapLayout(row, DEFAULT_CAPTURE_OPTIONS)).toMatchObject({
+      layoutMode: 'HORIZONTAL', primaryAxisAlignItems: 'MAX', layoutWrap: 'NO_WRAP',
+    });
+    row.layout.justifyContent = 'normal';
+    expect(mapLayout(row, DEFAULT_CAPTURE_OPTIONS).layoutMode).toBe('NONE');
+  });
+
   it('parses CSS color formats accurately', () => {
     expect(parseCssColor('#2563eb')).toEqual({
       r: 37 / 255,

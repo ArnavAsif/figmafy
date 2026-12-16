@@ -262,6 +262,52 @@ export async function waitForLayoutStabilization(
   }
 }
 
+// With font-display: optional Chrome can keep painting fallback glyphs even
+// after fonts.ready resolves. Figma uses the declared font, so measure with
+// the loaded face during capture and restore Chrome's choice afterwards.
+export async function activateOptionalFonts(): Promise<() => void> {
+  const noop = () => {};
+  if (!document.fonts || typeof FontFace === 'undefined' || typeof CSSFontFaceRule === 'undefined') return noop;
+  const loaded = Array.from(document.fonts).filter(f => f.display === 'optional' && f.status === 'loaded');
+  if (!loaded.length) return noop;
+  const copies: FontFace[] = [];
+  for (const sheet of document.styleSheets) {
+    if (sheet.disabled) continue;
+    try {
+      for (const rule of sheet.cssRules) {
+        if (!(rule instanceof CSSFontFaceRule)) continue;
+        const style = rule.style;
+        if (style.getPropertyValue('font-display') !== 'optional') continue;
+        const src = style.getPropertyValue('src');
+        // Never resolve a relative stylesheet URL against the document instead.
+        const urls = Array.from(src.matchAll(/url\(\s*["']?([^"')]+)/gi), match => match[1]!);
+        if (!urls.length || urls.some(url => !/^(https?:|data:|blob:)/i.test(url))) continue;
+        const family = style.fontFamily.replace(/^["']|["']$/g, '');
+        const face = loaded.find(f => f.family === family && f.weight === (style.fontWeight || 'normal') &&
+          f.style === (style.fontStyle || 'normal') &&
+          f.unicodeRange === (style.getPropertyValue('unicode-range') || 'U+0-10FFFF'));
+        if (!face) continue;
+        copies.push(new FontFace(face.family, src, {
+          weight: face.weight, style: face.style, stretch: face.stretch, unicodeRange: face.unicodeRange,
+          featureSettings: face.featureSettings, display: 'swap',
+        }));
+      }
+    } catch {
+      // Cross-origin stylesheets may not expose their rules.
+    }
+  }
+  if (!copies.length) return noop;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.allSettled(copies.map(f => f.load())),
+    new Promise(resolve => { timer = setTimeout(resolve, 500); }),
+  ]);
+  clearTimeout(timer);
+  const ready = copies.filter(f => f.status === 'loaded');
+  for (const face of ready) document.fonts.add(face);
+  return () => { for (const face of ready) document.fonts.delete(face); };
+}
+
 /**
  * Waits for `document.fonts.ready` and currently loading/decoding visible images
  * (with bounded timeout so slow CDNs or infinite animations never stall capture).

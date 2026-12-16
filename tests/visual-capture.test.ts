@@ -5,11 +5,35 @@ import { figmaClipboard, figmaFile } from '../apps/chrome-extension/src/export/f
 import { CaptureStateMachine } from '../apps/chrome-extension/src/capture/stateMachine.js';
 import { exportDesignToZip, importDesignFromZip, parseDataUri } from '@web2figma/asset-manager';
 import { encodeMotion, motionBounds } from '../apps/chrome-extension/src/popup/visualCapture.js';
-import { attachVisualLayers, recordMotion } from '../apps/chrome-extension/src/capture/visualLayers.js';
+import { attachVisualLayers, recordMotion, requestVisual } from '../apps/chrome-extension/src/capture/visualLayers.js';
 import { isPlaceholderImageUrl } from '../apps/chrome-extension/src/assets/mediaExtractor.js';
 import { makeMinimalValidDoc } from './fixtures/design.js';
 
 describe('Browser reference and motion', () => {
+  it('uses an active-tab screenshot when the popup listener disappears', async () => {
+    const sendMessage = vi.fn().mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ frame: 'data:image/png;base64,AA==' });
+    const drawImage = vi.fn();
+    const bitmap = { width: 200, height: 160, close: vi.fn() };
+    vi.stubGlobal('window', { innerWidth: 100, innerHeight: 80 });
+    vi.stubGlobal('document', { createElement: () => ({
+      getContext: () => ({ drawImage }), toDataURL: () => 'tile',
+    }) });
+    vi.stubGlobal('createImageBitmap', async () => bitmap);
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    vi.useFakeTimers();
+    try {
+      const pending = requestVisual('tile', 20, 60);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(await pending).toMatchObject({ width: 100, height: 60, dataUri: 'tile' });
+      expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 40, 200, 120, 0, 0, 100, 60);
+      expect(bitmap.close).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('retries an offscreen animation after a static first screen and restores scroll', async () => {
     const viewport = { scrollX: 0, scrollY: 40, innerHeight: 800, innerWidth: 1200,
       scrollTo: ({ top }: { top: number }) => { viewport.scrollY = top; } };

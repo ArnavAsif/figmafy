@@ -57,13 +57,15 @@ async function readVisual(video: HTMLVideoElement, request: VisualRequest,
   const { width, height, cropTop = 0, cropHeight = height } = request;
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const sx = video.videoWidth / (request.viewportWidth ?? width);
+  const sy = video.videoHeight / (request.viewportHeight ?? height);
   if (!ctx || !video.videoWidth || !video.videoHeight) throw new Error('No tab video available.');
   if (request.kind === 'tile') {
     const scale = Math.min(1, 4096 / Math.max(width, cropHeight));
     canvas.width = Math.round(width * scale);
     canvas.height = Math.max(1, Math.round(cropHeight * scale));
-    ctx.drawImage(video, 0, video.videoHeight * cropTop / height,
-      video.videoWidth, video.videoHeight * cropHeight / height,
+    ctx.drawImage(video, 0, sy * cropTop,
+      width * sx, sy * cropHeight,
       0, 0, canvas.width, canvas.height);
     return { x: 0, y: 0, width, height: cropHeight, dataUri: canvas.toDataURL('image/jpeg', 0.96) };
   }
@@ -80,7 +82,7 @@ async function readVisual(video: HTMLVideoElement, request: VisualRequest,
     signal.throwIfAborted();
     if (video.paused || video.ended) throw new Error('Tab recording stopped.');
     times.push(performance.now());
-    ctx.drawImage(video, 0, 0, w, h);
+    ctx.drawImage(video, 0, 0, width * sx, height * sy, 0, 0, w, h);
     frames.push(ctx.getImageData(0, 0, w, h).data);
   }
   const gif = await encodeMotion(frames, w, h, times, signal);

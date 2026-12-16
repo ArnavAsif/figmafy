@@ -115,6 +115,15 @@ async function waitForTabComplete(tabId: number, timeoutMs = 15000): Promise<voi
   });
 }
 
+async function showCaptureResult(tabId: number) {
+  // Chrome dismisses toolbar popups on focus loss. Avoid interrupting another tab.
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (active?.id !== tabId || captureState.tabId !== tabId || captureState.status === 'capturing') return;
+  const win = await chrome.windows.get(active.windowId);
+  if (!win.focused || (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.POPUP] })).length) return;
+  await chrome.action.openPopup({ windowId: active.windowId });
+}
+
 async function runCaptureOnTab(
   tabId: number,
   options: CaptureOptions,
@@ -234,6 +243,23 @@ async function getActiveTabInfo(): Promise<ActiveTabInfo> {
 chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return false;
 
+  if (msg.type === 'CAPTURE_ACTIVE_FRAME') {
+    const tab = sender.tab;
+    if (!tab?.id || sender.frameId !== 0 || tab.id !== captureState.tabId ||
+        captureState.status !== 'capturing') return false;
+    const checkActive = async () => {
+      const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      if (active?.id !== tab.id || active?.url !== tab.url) throw new Error('Keep the captured tab active.');
+    };
+    void (async () => {
+      await checkActive();
+      const frame = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+      await checkActive();
+      sendResponse({ frame });
+    })().catch(error => sendResponse({ error: String(error) }));
+    return true;
+  }
+
   if (msg.type === 'GET_ACTIVE_TAB_INFO') {
     getActiveTabInfo()
       .then((info) => sendResponse({ ok: true, info }))
@@ -278,6 +304,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
         });
         void setBadge('OK', '#16A34A');
         chrome.runtime.sendMessage({ type: 'CAPTURE_READY' } satisfies ExtensionMessage).catch(() => {});
+        void showCaptureResult(msg.tabId).catch(() => {});
         sendResponse({ ok: true, document: doc });
       })
       .catch((err) => {
@@ -288,6 +315,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
           progress: { stage: 'ERROR', percent: 0, message: errorMsg },
         });
         void setBadge('!', '#DC2626');
+        void showCaptureResult(msg.tabId).catch(() => {});
         sendResponse({ ok: false, error: errorMsg });
       });
 

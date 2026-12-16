@@ -34,6 +34,7 @@ function mapJustifyContent(val: string): PrimaryAxisAlign {
     case 'center':
       return 'CENTER';
     case 'flex-end':
+    case 'flow-end':
     case 'end':
     case 'right':
       return 'MAX';
@@ -51,6 +52,7 @@ function mapAlignItems(val: string): CounterAxisAlign {
     case 'center':
       return 'CENTER';
     case 'flex-end':
+    case 'flow-end':
     case 'end':
       return 'MAX';
     case 'baseline':
@@ -330,11 +332,16 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
 
   // Handle CSS Flexbox
   if (display === 'flex' || display === 'inline-flex') {
+    // Nothing to distribute if the container only has absolute children.
+    if (!raw.children.some(isFlowChild)) return baseNone;
     const dir = raw.layout.flexDirection.toLowerCase().trim();
     const isColumn = dir === 'column' || dir === 'column-reverse';
     const reversed = dir === 'row-reverse' || dir === 'column-reverse';
     const axis: LayoutMode = isColumn ? 'VERTICAL' : 'HORIZONTAL';
-    const isWrapped = raw.layout.flexWrap.toLowerCase().trim() === 'wrap';
+    // A lone button cannot wrap. Verify its position even on flex-wrap: wrap
+    // containers, where an auto margin can push it to the far edge.
+    const isWrapped = raw.layout.flexWrap.toLowerCase().trim() === 'wrap' &&
+      raw.children.filter(isFlowChild).length > 1;
 
     if (!options.generateAutoLayoutHints) {
       return {

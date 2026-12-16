@@ -39,6 +39,7 @@ import {
   unwrapProxiedImageUrl,
 } from '../apps/chrome-extension/src/assets/mediaExtractor.js';
 import { executeWebsiteCapture } from '../apps/chrome-extension/src/capture/captureOrchestrator.js';
+import { editableCaptureOptions } from '../apps/chrome-extension/src/popup/captureOptions.js';
 import { CaptureStateMachine } from '../apps/chrome-extension/src/capture/stateMachine.js';
 import { FigmaDesignImporter } from '../apps/figma-plugin/src/importer/importOrchestrator.js';
 import { DEFAULT_FIGMA_IMPORT_OPTIONS } from '../apps/figma-plugin/src/messages.js';
@@ -210,6 +211,29 @@ beforeEach(() => {
 });
 
 describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
+  it('keeps off-page cards editable when the site hides overflow and older settings requested overlays', async () => {
+    const saved = { ...DEFAULT_CAPTURE_OPTIONS, scrollStepDelayMs: 1, browserReference: true, recordMotion: true };
+    const options = editableCaptureOptions(saved);
+    expect(options).toEqual({ ...saved, browserReference: false, recordMotion: false });
+    expect(saved.browserReference).toBe(true);
+    document.body.innerHTML = '<article>First card</article><article>Outside card</article>';
+    assignRect(document.body.children[0]!, 40, 10, 400, 240);
+    assignRect(document.body.children[1]!, 2400, 10, 400, 240);
+    document.body.style.overflowX = 'hidden';
+    try {
+      const design = await executeWebsiteCapture({ options, machine: new CaptureStateMachine() });
+      expect(design.root).toMatchObject({ width: 1440, clipping: false });
+      expect(findNode(design.root, n => n.text === 'Outside card')).toBeDefined();
+      expect(findNode(design.root, n => n.id.startsWith('browser-'))).toBeUndefined();
+      const viewport = await executeWebsiteCapture({
+        options: { ...options, mode: 'visible-viewport' }, machine: new CaptureStateMachine(),
+      });
+      expect(viewport.root.clipping).toBe(true);
+    } finally {
+      document.body.style.removeProperty('overflow-x');
+    }
+  });
+
   it('[P0-IMG-1] resolves lazy data-src, <picture><source srcset>, SVG <img>, cross-kind deduplication, and ZIP PACKAGED lifecycle', async () => {
     document.body.innerHTML = `
       <picture>
@@ -870,7 +894,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
   });
 
   it('[v1.3.0 Heavy Animations & Tipalti fidelity] settles WAAPI finite entrances, pauses infinite marquees, locks scroll-revealed AOS/Framer sections without exposing hidden menus, unwraps <picture>, and handles planar matrix3d', async () => {
-    expect(APP_VERSION).toBe('1.8.1');
+    expect(APP_VERSION).toBe('1.8.5');
     expect(SCHEMA_VERSION).toBe('1.1.0');
     expect(DEFAULT_CAPTURE_OPTIONS.maxScrollSteps).toBeGreaterThanOrEqual(45);
 
@@ -1102,6 +1126,8 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
 
     // Root frame stays unclipped so horizontal carousel cards remain visible in Figma!
     expect(design.root.clipping).toBe(false);
+    expect(design.root.width).toBe(1440);
+    expect(findNode(design.root, n => n.text === 'Card 9')).toBeDefined();
 
     // Logo <a> inherits its child SVG's true (y: 17, h: 46) rect instead of bogus (y: 49, h: 17)!
     const logoLinkNode = findNode(design.root, (n) => n.metadata?.sourceId === 'logo-link');

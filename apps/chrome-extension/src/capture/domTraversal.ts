@@ -1,4 +1,5 @@
 import type { AssetRegistry } from '@web2figma/asset-manager';
+import { parseCssColor } from '@web2figma/converter';
 import {
   sanitizeText,
   sanitizeUrl,
@@ -146,6 +147,13 @@ function extractVisibleInteractiveText(
   const parts: string[] = [];
   const collect = (node: Node): void => {
     if (node.nodeType === Node.TEXT_NODE) {
+      const parent = node.parentElement;
+      if (parent) {
+        const style = styleCache.get(parent);
+        const color = style.getPropertyValue('-webkit-text-fill-color') || style.color;
+        if (parseCssColor(color)?.a === 0 && !style.backgroundClip?.includes('text') &&
+            (!style.textShadow || style.textShadow === 'none')) return;
+      }
       const t = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
       if (t) parts.push(t);
       return;

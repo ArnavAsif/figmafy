@@ -48,6 +48,8 @@ export interface VisualRequest {
   kind: 'motion' | 'tile' | 'stop';
   width: number;
   height: number;
+  viewportWidth?: number;
+  viewportHeight?: number;
   cropTop?: number;
   cropHeight?: number;
 }
@@ -62,6 +64,7 @@ export interface VisualSlice {
 
 export type ExtensionMessage =
   | VisualRequest
+  | { type: 'CAPTURE_ACTIVE_FRAME' }
   | { type: 'CAPTURE_READY' }
   | { type: 'PING_CONTENT' }
   | { type: 'GET_ACTIVE_TAB_INFO' }

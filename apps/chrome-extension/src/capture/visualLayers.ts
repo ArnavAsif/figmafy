@@ -1,13 +1,59 @@
+import { parseDataUri } from '@web2figma/asset-manager';
 import type { CaptureWarning, DesignNode, Web2FigmaDocument } from '@web2figma/shared-schema';
 import type { VisualRequest, VisualSlice } from '../utils/messages.js';
 import type { CaptureStateMachine } from './stateMachine.js';
+import { encodeMotion } from '../popup/visualCapture.js';
 
-export async function requestVisual(kind: VisualRequest['kind'], cropTop?: number, cropHeight?: number) {
-  const response = await chrome.runtime.sendMessage({
-    type: 'CAPTURE_VISUAL', kind, width: window.innerWidth, height: window.innerHeight,
+// A toolbar popup disappears on focus loss. Fall back to the active tab at
+// Chrome's lower screenshot rate when its live video listener is gone.
+async function sampleActiveTab(request: VisualRequest, signal: AbortSignal) {
+  const { width, height, cropTop = 0, cropHeight = height } = request;
+  const motion = request.kind === 'motion';
+  const scale = motion ? Math.min(1, Math.sqrt(520000 / (width * height))) : Math.min(1, 4096 / Math.max(width, cropHeight));
+  const canvas = document.createElement('canvas');
+  const w = canvas.width = Math.max(1, Math.round(width * scale));
+  const h = canvas.height = Math.max(1, Math.round(cropHeight * scale));
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new Error('Canvas unavailable.');
+  const frames: Uint8ClampedArray[] = [];
+  const times: number[] = [];
+  for (let i = 0; i < (motion ? 8 : 1); i++) {
+    await new Promise(resolve => setTimeout(resolve, 550));
+    signal.throwIfAborted();
+    const result = await chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_FRAME' });
+    if (!result?.frame) throw new Error(result?.error || 'Tab screenshot unavailable.');
+    const data = parseDataUri(result.frame);
+    if (!data) throw new Error('Invalid screenshot.');
+    const bitmap = await createImageBitmap(new Blob([data.bytes.slice()], { type: 'image/png' }));
+    try {
+      const sx = bitmap.width / (request.viewportWidth ?? width);
+      const sy = bitmap.height / (request.viewportHeight ?? height);
+      ctx.drawImage(bitmap, 0, cropTop * sy, width * sx,
+        cropHeight * sy, 0, 0, w, h);
+    } finally {
+      bitmap.close();
+    }
+    if (!motion) return { x: 0, y: 0, width, height: cropHeight, dataUri: canvas.toDataURL('image/jpeg', 0.96) };
+    frames.push(ctx.getImageData(0, 0, w, h).data);
+    times.push(performance.now());
+  }
+  const gif = await encodeMotion(frames, w, h, times, signal);
+  return gif && { dataUri: gif.dataUri, x: gif.x * width / w, y: gif.y * height / h,
+    width: gif.width * width / w, height: gif.height * height / h };
+}
+
+export async function requestVisual(kind: VisualRequest['kind'], cropTop?: number, cropHeight?: number,
+  signal = new AbortController().signal) {
+  const request = {
+    type: 'CAPTURE_VISUAL', kind, width: document.documentElement?.clientWidth || window.innerWidth,
+    height: document.documentElement?.clientHeight || window.innerHeight,
+    viewportWidth: window.innerWidth, viewportHeight: window.innerHeight,
     cropTop, cropHeight,
-  } satisfies VisualRequest);
-  if (!response || response.error) throw new Error(response?.error ?? 'Keep the popup open during capture.');
+  } satisfies VisualRequest;
+  const response = await chrome.runtime.sendMessage(request).catch(() => undefined);
+  if (kind === 'stop') return null;
+  if (!response) return sampleActiveTab(request, signal);
+  if (response.error) throw new Error(response.error);
   return response.slice as VisualSlice | null;
 }
 
@@ -38,7 +84,7 @@ export async function recordMotion(machine: CaptureStateMachine, fullPage: boole
   let moved = false;
   machine.transition('PREPARING', 8, 'Recording visible motion for 4 seconds, then encoding GIF…');
   try {
-    let motion = await requestVisual('motion');
+    let motion = await requestVisual('motion', undefined, undefined, machine.signal);
     machine.throwIfCancelled();
     let x = scrollX, y = scrollY;
     if (!motion && fullPage && window.scrollX === x && window.scrollY === y) {
@@ -51,7 +97,7 @@ export async function recordMotion(machine: CaptureStateMachine, fullPage: boole
         machine.throwIfCancelled();
         x = window.scrollX;
         y = window.scrollY;
-        motion = await requestVisual('motion');
+        motion = await requestVisual('motion', undefined, undefined, machine.signal);
       }
     }
     if (window.scrollX !== x || window.scrollY !== y) {
@@ -76,9 +122,41 @@ export async function captureReference(machine: CaptureStateMachine, fullPage: b
   pageHeight: number, warnings: CaptureWarning[]) {
   const tiles: VisualSlice[] = [];
   const restore: Array<() => void> = [];
-  const height = window.innerHeight;
+  const height = document.documentElement.clientHeight || window.innerHeight;
+  if (!fullPage) pageHeight = Math.min(pageHeight, height);
   const width = window.innerWidth;
   const { scrollX, scrollY } = window;
+  // Recheck after scrolling because widgets can mount or replace their iframe late.
+  const changed = new Map<Element, Set<string>>();
+  function override(el: HTMLElement | SVGElement, prop: string, value: string) {
+    const props = changed.get(el) ?? new Set<string>();
+    if (!props.has(prop)) {
+      const old = el.style.getPropertyValue(prop);
+      const priority = el.style.getPropertyPriority(prop);
+      restore.push(() => el.style.setProperty(prop, old, priority));
+      props.add(prop);
+      changed.set(el, props);
+    }
+    if (el.style.getPropertyValue(prop) !== value || el.style.getPropertyPriority(prop) !== 'important')
+      el.style.setProperty(prop, value, 'important');
+  }
+  function suppressOverlays(root: Document | ShadowRoot) {
+    const targets: [HTMLElement | SVGElement, string][] = [];
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) suppressOverlays(el.shadowRoot);
+      if (!(el instanceof HTMLElement || el instanceof SVGElement) || el === document.body || el === document.documentElement) continue;
+      const pos = getComputedStyle(el).position;
+      if (pos === 'fixed' || pos === 'sticky') targets.push([el, pos]);
+    }
+    for (const [el, pos] of targets) {
+      override(el, 'transition', 'none');
+      if (pos === 'fixed') override(el, 'opacity', '0');
+      else {
+        override(el, 'position', 'relative');
+        override(el, 'inset', 'auto');
+      }
+    }
+  }
   let encodedSize = 0;
   try {
     for (let y = 0; y < pageHeight;) {
@@ -88,29 +166,22 @@ export async function captureReference(machine: CaptureStateMachine, fullPage: b
       // Allow the compositor to publish the new tab frame after scrolling.
       await new Promise((resolve) => setTimeout(resolve, 220));
       machine.throwIfCancelled();
+      if (fullPage && tiles.length) {
+        suppressOverlays(document);
+        await new Promise(resolve => setTimeout(resolve, 120));
+        machine.throwIfCancelled();
+      }
       const cropTop = fullPage ? y - window.scrollY : 0;
       const cropHeight = Math.min(height - cropTop, pageHeight - y);
-      if (cropHeight < 1 || cropTop < 0 || height !== window.innerHeight || width !== window.innerWidth) {
+      if (cropHeight < 1 || cropTop < 0 || height !== (document.documentElement.clientHeight || window.innerHeight) || width !== window.innerWidth) {
         throw new Error('Page layout or scroll position changed.');
       }
-      const tile = await requestVisual('tile', cropTop, cropHeight);
+      const tile = await requestVisual('tile', cropTop, cropHeight, machine.signal);
       if (!tile) throw new Error('Empty screen.');
       encodedSize += tile.dataUri.length;
       if (encodedSize > 20 * 1024 * 1024 || tiles.length >= 70) throw new Error('Reference size limit reached.');
       tiles.push({ ...tile, y });
       y += cropHeight;
-      if (tiles.length === 1 && y < pageHeight) {
-        // Leave fixed UI on the first screen only. Keep sticky UI in document flow.
-        for (const el of document.querySelectorAll<HTMLElement>('body *')) {
-          const position = getComputedStyle(el).position;
-          if (position !== 'fixed' && position !== 'sticky') continue;
-          const prop = position === 'fixed' ? 'opacity' : 'position';
-          const old = el.style.getPropertyValue(prop);
-          const priority = el.style.getPropertyPriority(prop);
-          restore.push(() => el.style.setProperty(prop, old, priority));
-          el.style.setProperty(prop, position === 'fixed' ? '0' : 'relative', 'important');
-        }
-      }
     }
   } catch (err) {
     machine.throwIfCancelled();

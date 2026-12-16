@@ -167,6 +167,7 @@ describe('Chrome Extension restrictions & 12 website archetype E2E tests', () =>
       options: { ...DEFAULT_CAPTURE_OPTIONS, mode: 'visible-viewport' }, machine: new CaptureStateMachine(),
     });
     const button = design.root.children[0]!;
+    expect(design.qualityReport?.missingButtonTextCount).toBe(0);
     expect(button).toMatchObject({ type: 'FRAME', width: 50, height: 50, fills: [{ type: 'SOLID' }] });
     expect(button.children).toHaveLength(1);
     const icon = button.children[0]!;

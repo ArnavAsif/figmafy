@@ -270,7 +270,7 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
                   Editable nodes: <strong>{doc.qualityReport.reconstructedEditable}</strong> ·
                   Hybrid partial: <strong>{doc.qualityReport.hybridPartialCount}</strong> ·
                   Auto Layout: <strong>{doc.qualityReport.autoLayoutApplied}</strong> ·
-                  Layout fallbacks: <strong>{doc.qualityReport.layoutFallbackCount}</strong>
+                  Fixed positions: <strong>{doc.qualityReport.layoutFallbackCount}</strong>
                 </div>
                 {pixelDiff?.compared && (
                   <div style={{ fontSize: 11.5, color: 'var(--text-secondary)' }}>
@@ -291,7 +291,11 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
                 )}
                 {doc.qualityReport.diagnostics && doc.qualityReport.diagnostics.length > 0 ? (
                   <div className="warnings-list">
-                    {doc.qualityReport.diagnostics.slice(0, 18).map((d, idx) => (
+                    {[...doc.qualityReport.diagnostics].sort((a, b) => Number(a.severity === 'info') - Number(b.severity === 'info')).slice(0, 18).map((d, idx) => d.category === 'LAYOUT_FALLBACK' ? (
+                      <div key={idx} className="hint-text">
+                        {d.nodeName || 'Layer'} kept its browser position. {d.reason}
+                      </div>
+                    ) : (
                       <div key={idx} className="warning-item">
                         <strong>
                           [{d.category}] {d.nodeName || d.nodeId || 'Element'}:

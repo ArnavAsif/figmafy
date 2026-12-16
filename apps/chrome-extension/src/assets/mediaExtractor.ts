@@ -874,16 +874,18 @@ export async function resolvePendingAssets(
     );
   }
 
-  // After remote fetches, rasterize any <svg> containing embedded <image> tags (e.g. <dotlottie-player> / Bodymovin)
-  // because Figma's `createNodeFromSvg()` silently strips <image> elements inside SVGs!
-  const hybridSvgs = registry
-    .list()
-    .filter((rec) => rec.status === 'inline-svg' && svgContainsRasterImage(rec.svgMarkup));
-
-  for (const svgRec of hybridSvgs) {
-    if (signal.aborted || !svgRec.svgMarkup) break;
+  // Figma drops embedded images and animated SVG filters. For filtered CSS
+  // loops take a still halfway through the cycle, after entrance fades.
+  for (const svgRec of registry.list()) {
+    if (signal.aborted) break;
+    if (svgRec.status !== 'inline-svg' || !svgRec.svgMarkup) continue;
+    const svg = svgRec.svgMarkup;
+    const animatedFilter = /<filter\b/i.test(svg) && /@keyframes\b/i.test(svg) && /\binfinite\b/i.test(svg);
+    if (!animatedFilter && !svgContainsRasterImage(svg)) continue;
+    const still = animatedFilter ? svg.replace(/<\/svg>\s*$/i,
+      '<style>*{animation-duration:2s!important;animation-delay:-1s!important;animation-play-state:paused!important}</style></svg>') : svg;
     const raster = await rasterizeSvgWithImagesToPng(
-      svgRec.svgMarkup,
+      still,
       svgRec.width ?? 400,
       svgRec.height ?? 400,
     );
@@ -893,7 +895,7 @@ export async function resolvePendingAssets(
         height: raster.height,
       });
     } else {
-      warnings.push({ code: 'SVG_FALLBACK', message: 'Could not flatten embedded images in ' + svgRec.id + '.' });
+      warnings.push({ code: 'SVG_FALLBACK', message: 'Could not render SVG preview for ' + svgRec.id + '.' });
     }
   }
 }

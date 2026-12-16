@@ -96,9 +96,9 @@ export const DEFAULT_CAPTURE_OPTIONS: CaptureOptions = {
   captureVideoPosters: true,
   captureState: 'current',
   stateCaptureDelayMs: 0,
-  maxNodes: 12000,
+  maxNodes: 25000,
   maxDepth: 48,
-  maxScrollSteps: 70,
+  maxScrollSteps: 100,
   scrollStepDelayMs: 180,
 };
 

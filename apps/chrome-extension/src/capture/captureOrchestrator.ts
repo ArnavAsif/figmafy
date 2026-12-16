@@ -16,6 +16,7 @@ import {
 } from '../assets/mediaExtractor.js';
 import {
   pausePageAnimations,
+  activateOptionalFonts,
   waitForFontsAndImages,
   waitForInteractiveStateDelay,
   waitForLayoutStabilization,
@@ -59,6 +60,7 @@ export async function executeWebsiteCapture(
   const savedState = captureCurrentPageState();
   let restoreAnimations: (() => void) | null = null;
   let restoreLazyImages: (() => void) | null = null;
+  let restoreFonts: (() => void) | null = null;
 
   machine.transition('PREPARING', 4, 'Preparing page for capture...');
 
@@ -86,7 +88,8 @@ export async function executeWebsiteCapture(
           : [];
 
     const fullPage = options.mode === 'full-page';
-    const canRecord = options.viewportPreset === 'current' && (fullPage || options.mode === 'visible-viewport');
+    const canRecord = !viewportOverride?.simulated && options.viewportPreset === 'current' &&
+      (fullPage || options.mode === 'visible-viewport');
     const motion = canRecord && options.recordMotion
       ? await recordMotion(machine, fullPage, warnings) : null;
     if (canRecord && options.recordMotion && !options.browserReference) await requestVisual('stop').catch(() => {});
@@ -134,6 +137,7 @@ export async function executeWebsiteCapture(
     if (options.waitForFontsAndImages) {
       machine.transition('PREPARING', 28, 'Waiting for web fonts and images...');
       await waitForFontsAndImages(machine.signal, 2200);
+      restoreFonts = await activateOptionalFonts();
     }
 
     // Stabilize layout via 2 requestAnimationFrame cycles so bounding rects aren't captured mid-transition
@@ -347,9 +351,9 @@ export async function executeWebsiteCapture(
 
     const designDocument = convertCaptureToDesign(rawDocument);
     if (fullPage || options.mode === 'visible-viewport') {
-      designDocument.root.clipping = !fullPage || tiles.length > 0 ||
-        getComputedStyle(document.documentElement).overflowX === 'hidden' ||
-        ['hidden', 'clip'].includes(getComputedStyle(document.body).overflowX);
+      // Keep editable off-canvas slides accessible even when the website hides
+      // page overflow. The optional reference frame already clips its own tiles.
+      designDocument.root.clipping = !fullPage;
       designDocument.root.layoutMode = 'NONE';
     }
     attachVisualLayers(designDocument, tiles, motion);
@@ -358,6 +362,7 @@ export async function executeWebsiteCapture(
     machine.transition('COMPLETED', 100, 'Capture completed!');
     return designDocument;
   } finally {
+    restoreFonts?.();
     if (restoreLazyImages) restoreLazyImages();
     if (restoreAnimations) restoreAnimations();
     if (options.mode === 'full-page' && !targetElement && !(targetElements && targetElements.length > 0)) {

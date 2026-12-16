@@ -1,3 +1,4 @@
+import { NumberField } from './NumberField.js';
 import { useEffect, useState } from 'react';
 import { Moon, Shield, Sun } from 'lucide-react';
 import type { CaptureOptions } from '@web2figma/shared-schema';
@@ -100,18 +101,8 @@ export function SettingsPanel({
           <div className="settings-title">Max Captured Elements</div>
           <div className="settings-desc">Prevents slowdowns on huge pages (500 – 25,000)</div>
         </div>
-        <input
-          type="number"
-          className="input"
-          min={500}
-          max={25000}
-          step={500}
-          value={options.maxNodes}
-          onChange={(e) => {
-            const val = Math.max(500, Math.min(25000, Number(e.target.value) || 12000));
-            onChangeOptions({ ...options, maxNodes: val });
-          }}
-        />
+        <NumberField label="Max captured elements" min={500} max={25000} value={options.maxNodes}
+          onCommit={maxNodes => onChangeOptions({ ...options, maxNodes })} />
       </div>
 
       <div className="settings-row">
@@ -119,18 +110,8 @@ export function SettingsPanel({
           <div className="settings-title">Max Lazy-Load Scroll Steps</div>
           <div className="settings-desc">Caps infinite scrolling during full-page capture</div>
         </div>
-        <input
-          type="number"
-          className="input"
-          min={3}
-          max={100}
-          step={1}
-          value={options.maxScrollSteps}
-          onChange={(e) => {
-            const val = Math.max(3, Math.min(100, Number(e.target.value) || 70));
-            onChangeOptions({ ...options, maxScrollSteps: val });
-          }}
-        />
+        <NumberField label="Max scroll steps" min={3} max={100} value={options.maxScrollSteps}
+          onCommit={maxScrollSteps => onChangeOptions({ ...options, maxScrollSteps })} />
       </div>
     </div>
   );
