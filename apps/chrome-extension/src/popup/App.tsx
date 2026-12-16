@@ -7,10 +7,10 @@ import {
   ChevronDown,
   ChevronUp,
   Crosshair,
-  Eye,
+  AppWindow, ArrowRight, Check, Laptop, Monitor, Moon, SlidersHorizontal, Smartphone, Sun, Tablet,
   Globe,
   Layers,
-  Maximize2,
+  Ruler,
   Scan,
   Settings,
   XCircle,
@@ -32,19 +32,25 @@ import type {
   StoredCaptureState,
 } from '../utils/messages.js';
 import { CapturePreview } from './components/CapturePreview.js';
+import { ModeArt, TabArt } from './components/CaptureArt.js';
 import { Logo } from './components/Logo.js';
 import { SettingsPanel } from './components/SettingsPanel.js';
 
 const STORAGE_OPTIONS_KEY = 'web2figma_options_v1';
 const STORAGE_THEME_KEY = 'web2figma_theme_v1';
 
-const VIEWPORT_OPTIONS: Array<{ id: ViewportPreset; label: string }> = [
-  { id: 'current', label: 'Current Tab' },
-  { id: 'desktop', label: 'Desktop 1440px' },
-  { id: 'laptop', label: 'Laptop 1280px' },
-  { id: 'tablet', label: 'Tablet 768px' },
-  { id: 'mobile', label: 'Mobile 390px' },
-  { id: 'custom', label: 'Custom' },
+const MODES = [
+  ['full-page', 'Full Page'], ['selected-section', 'Section'],
+  ['multi-section', 'Multi'], ['visible-viewport', 'Viewport'],
+] as const;
+
+const VIEWPORT_OPTIONS: Array<{ id: ViewportPreset; label: string; icon: typeof Monitor; width?: number }> = [
+  { id: 'current', label: 'Current tab', icon: AppWindow },
+  { id: 'desktop', label: 'Desktop', icon: Monitor, width: 1440 },
+  { id: 'laptop', label: 'Laptop', icon: Laptop, width: 1280 },
+  { id: 'tablet', label: 'Tablet', icon: Tablet, width: 768 },
+  { id: 'mobile', label: 'Mobile', icon: Smartphone, width: 390 },
+  { id: 'custom', label: 'Custom', icon: Ruler },
 ];
 
 const OPTION_TOGGLES: Array<{ key: keyof CaptureOptions; label: string }> = [
@@ -70,7 +76,7 @@ const CAPTURE_STATE_OPTIONS: Array<{ id: CaptureInteractiveState; label: string 
 ];
 
 export function App() {
-  const [theme, setTheme] = useState<'light' | 'dark'>('dark');
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [showSettings, setShowSettings] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [tabInfo, setTabInfo] = useState<ActiveTabInfo | null>(null);
@@ -280,23 +286,26 @@ export function App() {
     <div className="app-shell">
       <header className="header">
         <div className="brand">
-          <Logo size={24} />
-          <span className="brand-name">
-            {APP_NAME} {displayVersion}
-          </span>
+          <Logo size={30} />
+          <span className="brand-name">{APP_NAME}</span>
+          <span className="version">v{displayVersion}</span>
         </div>
         <div className="header-actions">
-          <span className="status-pill">
+          <span className="status-pill" role="status">
             <span className={statusDotClass} />
             {statusText}
           </span>
+          <button type="button" className="icon-btn" onClick={toggleTheme}
+            title={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}>
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+          </button>
           <button
             type="button"
             className={`icon-btn ${showSettings ? 'active' : ''}`}
             title="Settings"
             onClick={() => setShowSettings((v) => !v)}
           >
-            <Settings size={15} />
+            <Settings size={17} />
           </button>
         </div>
       </header>
@@ -314,31 +323,17 @@ export function App() {
           <CapturePreview document={capturedDoc} onRecapture={handleReset} />
         ) : (
           <>
-            {/* Current Website Card */}
-            <section className="card">
-              <div className="section-label">
-                <span>Current Website</span>
-                {tabInfo && (
-                  <span className={`badge ${tabInfo.accessible ? 'ok' : 'blocked'}`}>
-                    {tabInfo.accessible ? 'Accessible' : 'Restricted'}
-                  </span>
-                )}
-              </div>
-              <div className="site-row">
-                <div className="site-favicon">
-                  {tabInfo?.favIconUrl ? (
-                    <img src={tabInfo.favIconUrl} alt="" />
-                  ) : (
-                    <Globe size={15} color="var(--text-muted)" />
-                  )}
-                </div>
+            <section aria-label="Current website">
+              <div className="tab-banner">
+                <TabArt />
                 <div className="site-meta">
-                  <div className="site-title" title={tabInfo?.title}>
-                    {tabInfo?.title ?? 'Detecting active tab...'}
+                  <div className="tab-caption">{tabInfo && !tabInfo.accessible ? 'Restricted tab' : 'Active tab'}</div>
+                  <div className="site-row">
+                    {tabInfo?.favIconUrl ? <img src={tabInfo.favIconUrl} alt="" /> : <Globe size={18} />}
+                    <strong title={tabInfo?.url}>{tabInfo?.domain || 'Current website'}</strong>
                   </div>
-                  <div className="site-domain" title={tabInfo?.url}>
-                    {tabInfo?.domain ?? '—'}
-                    {tabInfo?.windowWidth ? ` · ${tabInfo.windowWidth}px wide` : ''}
+                  <div className="site-title" title={tabInfo?.title}>
+                    {tabInfo?.title ?? 'Detecting active tab?'}
                   </div>
                 </div>
               </div>
@@ -350,56 +345,31 @@ export function App() {
               )}
             </section>
 
-            {/* Capture Modes */}
-            <section className="card">
-              <div className="section-label">
-                <span>Capture Mode</span>
-              </div>
-              <div className="mode-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)' }}>
-                <button
-                  type="button"
-                  className={`mode-btn ${options.mode === 'full-page' ? 'selected' : ''}`}
-                  onClick={() => handleModeChange('full-page')}
-                >
-                  <Maximize2 size={15} />
-                  <span>Full Page</span>
-                </button>
-                <button
-                  type="button"
-                  className={`mode-btn ${options.mode === 'selected-section' ? 'selected' : ''}`}
-                  onClick={() => handleModeChange('selected-section')}
-                >
-                  <Crosshair size={15} />
-                  <span>Section</span>
-                </button>
-                <button
-                  type="button"
-                  className={`mode-btn ${options.mode === 'multi-section' ? 'selected' : ''}`}
-                  onClick={() => handleModeChange('multi-section')}
-                >
-                  <Layers size={15} />
-                  <span>Multi</span>
-                </button>
-                <button
-                  type="button"
-                  className={`mode-btn ${options.mode === 'visible-viewport' ? 'selected' : ''}`}
-                  onClick={() => handleModeChange('visible-viewport')}
-                >
-                  <Eye size={15} />
-                  <span>Viewport</span>
-                </button>
+            <section>
+              <h2>Capture mode</h2>
+              <div className="mode-grid" role="group" aria-label="Capture mode">
+                {MODES.map(([mode, label]) => (
+                  <button type="button" key={mode} className="mode-btn" aria-pressed={options.mode === mode}
+                    onClick={() => handleModeChange(mode)}>
+                    <ModeArt mode={mode} />
+                    {label}
+                    {options.mode === mode && <Check aria-hidden="true" className="mode-check" size={14} strokeWidth={3} />}
+                  </button>
+                ))}
               </div>
             </section>
 
-            {/* Responsive Viewport Options */}
-            <section className="card">
-              <div className="section-label">
-                <span>Viewport Width</span>
+            <section>
+              <h2>
+                <span>Viewport width</span>
                 {options.viewportPreset !== 'current' && (
-                  <span className="badge warn">Simulated Window</span>
+                  <span className="badge warn" title="A temporary window will open at the selected width">
+                    Temporary window
+                  </span>
                 )}
-              </div>
-              <div className="viewport-pills">
+                {options.viewportPreset === 'current' && tabInfo?.windowWidth && <small>{tabInfo.windowWidth}px</small>}
+              </h2>
+              <div className="viewport-pills" role="group" aria-label="Viewport width">
                 {VIEWPORT_OPTIONS.map((vp) => {
                   const disabled =
                     (options.mode === 'selected-section' || options.mode === 'multi-section') &&
@@ -409,11 +379,13 @@ export function App() {
                       key={vp.id}
                       type="button"
                       disabled={disabled}
-                      className={`pill-btn ${options.viewportPreset === vp.id ? 'selected' : ''}`}
-                      style={disabled ? { opacity: 0.45, cursor: 'not-allowed' } : undefined}
+                      className="pill-btn"
+                      aria-pressed={options.viewportPreset === vp.id}
                       onClick={() => persistOptions({ ...options, viewportPreset: vp.id })}
                     >
-                      {vp.label}
+                      <vp.icon size={15} aria-hidden="true" />
+                      <span>{vp.label}</span>
+                      {vp.width && <small>{vp.width}px</small>}
                     </button>
                   );
                 })}
@@ -430,20 +402,15 @@ export function App() {
                 </div>
               )}
 
-              <p className="hint-text">
-                {options.viewportPreset === 'current'
-                  ? 'Captures the active tab exactly as currently rendered in Chrome.'
-                  : 'Opens a temporary Chrome window resized to this width so CSS responsive breakpoints genuinely re-render before capture.'}
-              </p>
             </section>
 
-            <section className="card">
+            <section className="advanced">
               <button
                 type="button"
                 className="accordion-trigger" aria-expanded={showOptions}
                 onClick={() => setShowOptions((v) => !v)}
               >
-                <span>Advanced settings</span>
+                <SlidersHorizontal size={16} /><span>Advanced settings</span>
                 {showOptions ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
               </button>
               {showOptions && (
@@ -564,10 +531,10 @@ export function App() {
                 </button>
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="capture-footer">
                 <button
                   type="button"
-                  className="btn btn-primary"
+                  className="btn btn-primary capture-action"
                   disabled={!tabInfo?.accessible}
                   onClick={handleStartCapture}
                 >
@@ -583,10 +550,11 @@ export function App() {
                     </>
                   ) : (
                     <>
-                      <Scan size={15} />
+                      <Scan size={18} />
                       Capture Website
                     </>
                   )}
+                  <ArrowRight className="action-arrow" size={18} />
                 </button>
                 {status === 'selecting' && (
                   <button type="button" className="btn btn-secondary" onClick={handleCancel}>

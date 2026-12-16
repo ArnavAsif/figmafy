@@ -70,10 +70,10 @@ function renderIcon(size) {
         continue;
       }
 
-      // Clean royal blue surface (#2563EB)
-      let cr = 37;
-      let cg = 99;
-      let cb = 235;
+      // Plum surface (#48294E)
+      let cr = 72;
+      let cg = 41;
+      let cb = 78;
       const ca = dist > r - 0.5 ? Math.round((r + 0.5 - dist) * 255) : 255;
 
       // Normalized coordinates 0..1
@@ -94,14 +94,14 @@ function renderIcon(size) {
       const inCornerDot =
         (nx >= 0.66 && nx <= 0.80 && ny >= 0.66 && ny <= 0.80);
 
-      if (inOuterFrame || inInnerNode) {
+      if ((inOuterFrame || inInnerNode) && !inCornerDot) {
         cr = 255;
         cg = 255;
         cb = 255;
       } else if (inCornerDot) {
-        cr = 147;
-        cg = 197;
-        cb = 253;
+        cr = 255;
+        cg = 137;
+        cb = 111;
       }
 
       buf[idx] = cr;

@@ -4,7 +4,7 @@ import type { PluginToUiMessage, UiToPluginMessage } from './messages.js';
 
 figma.showUI(__html__, {
   width: 440,
-  height: 620,
+  height: 514,
   title: 'Figmafy Importer',
   themeColors: true,
 });
@@ -38,7 +38,7 @@ figma.ui.onmessage = async (msg: UiToPluginMessage) => {
   if (msg.type === 'RESIZE_UI') {
     figma.ui.resize(
       Math.max(360, Math.min(800, msg.width)),
-      Math.max(420, Math.min(900, msg.height)),
+      Math.max(240, Math.min(900, msg.height)),
     );
     return;
   }

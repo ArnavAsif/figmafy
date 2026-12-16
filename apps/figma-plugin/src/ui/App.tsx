@@ -4,10 +4,16 @@ import {
   CheckCircle2,
   ClipboardPaste,
   FileUp,
+  FolderOpen,
+  Moon,
+  MousePointer2,
+  ShieldCheck,
+  Sun,
   Layers,
   RefreshCw,
   XCircle,
 } from 'lucide-react';
+import { ImportArt } from './ImportArt.js';
 import { importDesignFromZip } from '@web2figma/asset-manager';
 import {
   APP_NAME,
@@ -63,6 +69,24 @@ function postToPlugin(msg: UiToPluginMessage): void {
 }
 
 export function App() {
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    document.documentElement.classList.contains('figma-dark') ? 'dark' : 'light');
+  const shell = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = shell.current;
+    if (!element) return;
+    let lastHeight = 0;
+    const observer = new ResizeObserver(() => {
+      const height = Math.min(620, Math.max(240, Math.ceil(element.getBoundingClientRect().height)));
+      if (lastHeight === height) return;
+      lastHeight = height;
+      postToPlugin({ type: 'RESIZE_UI', width: 440, height });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+
   const [tab, setTab] = useState<'file' | 'paste'>('file');
   const [dragOver, setDragOver] = useState(false);
   const [pastedJson, setPastedJson] = useState('');
@@ -164,7 +188,9 @@ export function App() {
 
   return (
     <div
+      ref={shell}
       className="plugin-shell"
+      data-theme={theme}
       onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
       onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false); }}
       onDrop={(e) => {
@@ -176,31 +202,36 @@ export function App() {
     >
       <header className="header">
         <div className="brand">
-          <svg width="24" height="24" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <rect width="28" height="28" rx="7" fill="#2563EB" />
+          <svg width="30" height="30" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+            <rect width="28" height="28" rx="7" fill="#48294E" />
             <rect x="6.5" y="6.5" width="15" height="15" rx="2.5" stroke="white" strokeWidth="2" />
             <rect x="11" y="11" width="6" height="6" rx="1.2" fill="white" />
-            <circle cx="21" cy="21" r="2.2" fill="#93C5FD" />
+            <circle cx="21" cy="21" r="2.2" fill="#FF896F" />
           </svg>
-          <div>
-            <div className="brand-title">
-              {APP_NAME} {APP_VERSION}
-            </div>
-            <div className="brand-sub">Editable Website Importer · 100% Local</div>
-          </div>
+          <span className="brand-title">{APP_NAME}</span>
+          <span className="version">v{APP_VERSION}</span>
         </div>
-        {loaded && !importing && !reading && (
-          <button type="button" className="pill-btn" onClick={handleReset}>
-            Change File
+        <div className="header-actions">
+          {loaded && !importing && !reading ? (
+            <button type="button" className="pill-btn" onClick={handleReset}>Change file</button>
+          ) : (
+            <span className="local"><ShieldCheck size={15} /> Local only</span>
+          )}
+          <button type="button" className="theme-btn"
+            title={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
+            onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
+            {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
-        )}
+        </div>
       </header>
 
       <main className="main">
-        <div className={dragOver ? 'alert success' : 'alert info'}>
-          {reading ? 'Reading capture...' : 'Drop ZIPs here or drop figmafy-*.zip on the canvas while this plugin is open.'}
-          {queue.length > 0 && ' Queued ' + queue.length}
-        </div>
+        {(reading || queue.length > 0 || (dragOver && (loaded || tab === 'paste'))) && (
+          <div role="status" className="alert info">
+            {reading ? 'Reading capture?' : dragOver ? 'Release to import' : 'Import in progress'}
+            {queue.length > 0 && ' ? ' + queue.length + ' queued'}
+          </div>
+        )}
         {queueErrors.length > 0 && (
           <div className="alert danger">
             <span>{queueErrors.join(' | ')}</span>
@@ -353,33 +384,34 @@ export function App() {
         {/* Step 1: Load JSON / ZIP or Paste JSON */}
         {!loaded && !importing && !report && (
           <>
-            <div className="tabs">
+            <div className="tabs" role="group" aria-label="Import source">
               <button
                 type="button"
                 className={`tab-btn ${tab === 'file' ? 'active' : ''}`}
-                onClick={() => setTab('file')}
+                aria-pressed={tab === 'file'} onClick={() => setTab('file')}
               >
                 <FileUp size={14} />
-                Upload JSON / ZIP
+                Upload file
               </button>
               <button
                 type="button"
                 className={`tab-btn ${tab === 'paste' ? 'active' : ''}`}
-                onClick={() => setTab('paste')}
+                aria-pressed={tab === 'paste'} onClick={() => setTab('paste')}
               >
                 <ClipboardPaste size={14} />
-                Paste Design JSON
+                Paste JSON
               </button>
             </div>
 
             {tab === 'file' ? (
-              <div
-                className={`dropzone ${dragOver ? 'dragover' : ''}`}
-                onClick={() => !reading && fileInputRef.current?.click()}
-              >
-                <FileUp size={26} color="var(--accent)" />
-                <div className="dropzone-title">Drop a Figmafy .zip or .json file here</div>
-                <div className="dropzone-sub">or click to review a file and adjust import settings</div>
+              <>
+                <button type="button" className={dragOver ? 'dropzone dragover' : 'dropzone'}
+                  disabled={reading} onClick={() => fileInputRef.current?.click()}>
+                  <ImportArt />
+                  <span className="dropzone-title">{dragOver ? 'Release to import' : 'Drop ZIP or JSON files here'}</span>
+                  <span className="dropzone-sub">Drop to import now, or browse to review settings first.</span>
+                  <span className="browse"><FolderOpen size={17} />Browse files</span>
+                </button>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -391,12 +423,12 @@ export function App() {
                     e.target.value = '';
                   }}
                 />
-              </div>
+              </>
             ) : (
-              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="section-label">Paste Figmafy Design JSON</div>
+              <div className="card paste-panel">
+                <label htmlFor="capture-json" className="section-label">Design JSON</label>
                 <textarea
-                  className="json-textarea"
+                  className="json-textarea" id="capture-json"
                   placeholder={`Paste JSON copied from the Figmafy Chrome Extension (starts with {"schemaVersion":"${SCHEMA_VERSION}",...})`}
                   value={pastedJson}
                   onChange={(e) => setPastedJson(e.target.value)}
@@ -407,10 +439,16 @@ export function App() {
                   disabled={reading || !pastedJson.trim()}
                   onClick={() => void handleFile(new File([pastedJson], 'Pasted.json'), false)}
                 >
-                  Validate & Preview Design
+                  Review design
                 </button>
               </div>
             )}
+            <aside className="canvas-tip">
+              <span className="tip-icon"><MousePointer2 size={18} /></span>
+              <div><strong>Drop directly on the canvas</strong>
+                <p>Keep this plugin open and drag a <code>figmafy-*.zip</code> file onto your Figma canvas to import it.</p>
+              </div>
+            </aside>
           </>
         )}
 
@@ -419,8 +457,8 @@ export function App() {
           <>
             <section className="card">
               <div className="section-label">
-                <span>Capture Metadata</span>
-                <span className="badge">v{loaded.document.schemaVersion}</span>
+                <span>Capture overview</span>
+                <span className="badge">Schema {loaded.document.schemaVersion}</span>
               </div>
               <div style={{ fontWeight: 600, fontSize: 13 }}>{loaded.document.metadata.title}</div>
               <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
@@ -497,15 +535,16 @@ export function App() {
             </section>
 
             <section className="card">
-              <div className="section-label">Import Settings</div>
+              <div className="section-label">Import settings</div>
               <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginBottom: 6 }}>
-                Import Scale
+                Scale
               </div>
               <div className="pill-row">
                 {SCALE_PRESETS.map((s) => (
                   <button
                     key={s}
                     type="button"
+                    aria-pressed={options.scale === s}
                     className={`pill-btn ${options.scale === s ? 'selected' : ''}`}
                     onClick={() => setOptions({ ...options, scale: s })}
                   >
@@ -537,7 +576,7 @@ export function App() {
 
             <button type="button" className="btn btn-primary" disabled={reading} onClick={() => handleStartImport(loaded)}>
               <Layers size={15} />
-              Import Into Current Figma Page
+              Import to current page
             </button>
           </>
         )}

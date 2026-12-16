@@ -274,7 +274,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
 
   if (msg.type === 'CLEAR_CAPTURE_STATE') {
     updateState({ status: 'idle', document: undefined, error: undefined, progress: undefined });
-    void setBadge('', '#2563EB');
+    void setBadge('', '#69376F');
     sendResponse({ ok: true });
     return false;
   }
@@ -292,7 +292,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
       document: undefined,
       progress: { stage: 'PREPARING', percent: 2, message: 'Starting capture...' },
     });
-    void setBadge('...', '#2563EB');
+    void setBadge('...', '#69376F');
 
     runCaptureOnTab(msg.tabId, msg.options)
       .then((doc) => {
@@ -329,7 +329,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
       error: undefined,
       progress: { stage: 'PREPARING', percent: 0, message: 'Select a section on the page...' },
     });
-    void setBadge('SEL', '#2563EB');
+    void setBadge('SEL', '#69376F');
 
     ensureContentScriptInjected(msg.tabId)
       .then(() =>
@@ -381,14 +381,14 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
 
   if (msg.type === 'SECTION_PICKER_CANCELLED') {
     updateState({ status: 'idle', error: undefined, progress: undefined });
-    void setBadge('', '#2563EB');
+    void setBadge('', '#69376F');
     return false;
   }
 
   if (msg.type === 'CANCEL_CAPTURE') {
     const targetTabId = msg.tabId ?? captureState.tabId;
     updateState({ status: 'idle', error: undefined, progress: undefined });
-    void setBadge('', '#2563EB');
+    void setBadge('', '#69376F');
     if (typeof targetTabId === 'number' && targetTabId >= 0) {
       chrome.tabs
         .sendMessage(targetTabId, { type: 'CONTENT_CANCEL_CAPTURE' } satisfies ExtensionMessage)
