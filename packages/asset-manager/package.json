@@ -1,6 +1,6 @@
 {
   "name": "@web2figma/asset-manager",
-  "version": "1.8.11",
+  "version": "1.8.14",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

@@ -29,7 +29,8 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web
       if (!face) return undefined;
       const letter = run?.textTransform === 'UPPER' ? char.toUpperCase()
         : run?.textTransform === 'LOWER' ? char.toLowerCase() : char;
-      const outline = face[/\s/.test(char) ? ' ' : letter];
+      const outline = face[/\s/.test(char) ? ' ' : letter] ??
+        (letter === '→' ? faces[run?.fontWeight ?? 400]?.[letter] ?? faces[400]?.[letter] : undefined);
       // Avoid partial words for scripts that need a different shaper.
       if (!outline) return undefined;
       fonts.set(key.family + '\0' + key.style, {

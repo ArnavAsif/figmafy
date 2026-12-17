@@ -1,4 +1,5 @@
 import { create, type Font } from 'fontkit';
+import { woff2Decode } from 'woff-lib/woff2/decode';
 import { encodePathCommandsBlob } from '@open-pencil/fig/node-change';
 import { uint8ArrayToBase64 } from '@web2figma/asset-manager';
 import { isGenericFamily } from '@web2figma/converter';
@@ -156,8 +157,20 @@ async function load(url: string, signal: AbortSignal) {
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (!bytes.length || bytes.length > limit) return;
   // fontkit accepts Uint8Array in browsers, its Node typings require Buffer.
-  const font = create(bytes as Buffer);
-  if ('fonts' in font || !font.unitsPerEm || !font.familyName) return;
+  const original = create(bytes as Buffer);
+  if ('fonts' in original || !original.unitsPerEm || !original.familyName) return;
+  let font = original;
+  // fontkit's getVariation reads an SFNT directory. A decoded WOFF2 table
+  // stream has no such directory, even when the base face is readable.
+  if (original.type === 'WOFF2' && Object.keys(original.variationAxes).length) {
+    const sfntSize = new DataView(bytes.buffer).getUint32(16);
+    if (sfntSize <= 16 * 1024 * 1024) {
+      try {
+        const sfnt = create(await woff2Decode(bytes) as Buffer);
+        if (!('fonts' in sfnt) && sfnt.unitsPerEm && sfnt.familyName) font = sfnt;
+      } catch { /* Keep the original face if reconstruction fails. */ }
+    }
+  }
   // Decode the optional tables here, inside the per-resource error boundary.
   const variable = Boolean(font.variationAxes.wght);
   const preferred = font.getName('preferredFamily', 'en') || font.familyName;
@@ -222,7 +235,7 @@ export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSigna
     const id = 'face-' + index++;
     for (const source of match.fonts) {
       try {
-        const font = variation(source.font, t);
+        const font = source.font.type === 'WOFF2' ? source.font : variation(source.font, t);
         const flags = font['OS/2']?.fsType;
         if (flags?.noEmbedding || flags?.bitmapOnly || flags?.noSubsetting) continue;
         for (const char of request.chars) {

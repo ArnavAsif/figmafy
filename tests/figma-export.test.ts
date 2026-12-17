@@ -118,6 +118,75 @@ describe('plugin-free Figma exports', () => {
     }
   });
 
+  it('embeds readable regular, medium and bold italic Lora from variable WOFF2 headings', async () => {
+    const doc = capture();
+    const title = doc.root.children[0]!;
+    title.text = 'Heading Heading';
+    title.typography!.fontFamily = 'Lora';
+    title.textRuns = [{ start: 8, end: 15, typography: {
+      ...title.typography!, fontWeight: 700, fontStyle: 'ITALIC',
+    } }];
+    doc.root.children.push({ ...title, id: 'medium', text: 'Heading', textRuns: [],
+      typography: { ...title.typography!, fontWeight: 500 } });
+    const urls = ['normal', 'italic'].map(style => 'https://example.com/' + style + '.woff2');
+    class Rule {
+      constructor(readonly index: number) {}
+      get style() {
+        return { fontFamily: 'Lora', fontWeight: '400 700', fontStyle: this.index ? 'italic' : 'normal',
+          getPropertyValue: () => 'url("' + urls[this.index] + '")' };
+      }
+    }
+    vi.stubGlobal('CSSFontFaceRule', Rule);
+    vi.stubGlobal('document', { styleSheets: [{ href: urls[0], cssRules: [new Rule(0), new Rule(1)] }] });
+    vi.stubGlobal('performance', { getEntriesByType: () => urls.map(name => ({ name })) });
+    vi.stubGlobal('fetch', async (url: string) => {
+      const style = url === urls[0] ? 'normal' : 'italic';
+      return new Response(readFileSync(createRequire(import.meta.url).resolve(
+        '@fontsource-variable/lora/files/lora-latin-wght-' + style + '.woff2')));
+    });
+    try {
+      await captureWebFonts(doc, new AbortController().signal);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const paths = Object.values(doc.fontOutlines ?? {}).map(face => face.H?.path);
+    expect(paths).toHaveLength(3);
+    expect(new Set(paths).size).toBe(3);
+    const copy = await figmaClipboard(doc);
+    const file = await figmaFile(doc, thumbnail);
+    const clipboard = decodeFigmaData(parseClipboardHtml(copy.html).fig).message;
+    for (const nodes of [clipboard.nodeChanges!, parseFigBuffer(file.bytes.buffer).nodeChanges]) {
+      const heading = nodes.find(n => n.textData?.characters === title.text);
+      expect(heading?.fontName?.family).toBe('Lora');
+      expect(heading?.textData?.styleOverrideTable?.[0]?.fontName?.style).toBe('Bold Italic');
+      expect(heading?.derivedTextData?.glyphs).toHaveLength(title.text.length);
+    }
+  });
+
+  it('keeps the full editable CTA when the captured font subset lacks the final arrow', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    const value = 'Request Your Free Lighting Plan →';
+    label.text = value;
+    label.textRuns = [];
+    label.typography!.fontFaceId = 'bold';
+    label.typography!.fontWeight = 700;
+    label.typography!.measuredLines = [{ start: 0, width: 300.78 }];
+    doc.fontOutlines = { bold: Object.fromEntries([...value.slice(0, -1)].map(char =>
+      [char, { path: 'AA==', advance: 0.48 }])) };
+    const copy = await figmaClipboard(doc);
+    const file = await figmaFile(doc, thumbnail);
+    const clipboard = decodeFigmaData(parseClipboardHtml(copy.html).fig).message;
+    for (const nodes of [clipboard.nodeChanges!, parseFigBuffer(file.bytes.buffer).nodeChanges]) {
+      const text = nodes.find(n => n.type === 'TEXT');
+      expect(text?.textData?.characters).toBe(value);
+      expect(text?.derivedTextData?.glyphs).toHaveLength(value.length);
+      expect(text?.derivedTextData?.glyphs?.at(-1)?.commandsBlob)
+        .not.toBe(text?.derivedTextData?.glyphs?.[0]?.commandsBlob);
+      expect(text?.derivedTextData?.baselines?.[0]?.width).toBeCloseTo(300.78);
+    }
+  });
+
   it('keeps a custom font editable without caching an unrelated Inter outline', async () => {
     const doc = capture();
     const label = doc.root.children[0]!;

@@ -23,6 +23,15 @@ export function textOutlines() {
           const bytes = encodePathCommandsBlob(commands.length ? commands : [{ type: 'Z' }], font.unitsPerEm);
           face[char] = { path: Buffer.from(bytes).toString('base64'), advance: glyph.advanceWidth / font.unitsPerEm };
         }
+        // Latin-only Inter subsets omit the right arrow used in link labels.
+        // Draw it in a 1000-unit em, centered at the lowercase midline.
+        if (!face['→']) {
+          const points = [[80, -310], [745, -310], [520, -535], [590, -605],
+            [935, -260], [590, 85], [520, 15], [745, -210], [80, -210]];
+          const commands = points.map(([x, y], i) => ({ type: i ? 'L' : 'M', x, y }));
+          const bytes = encodePathCommandsBlob([...commands, { type: 'Z' }], 1000);
+          face['→'] = { path: Buffer.from(bytes).toString('base64'), advance: 1 };
+        }
       }
       return 'export default ' + JSON.stringify(faces);
     },

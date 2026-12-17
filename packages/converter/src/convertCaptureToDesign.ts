@@ -951,7 +951,11 @@ function convertRawNode(
       raw.typography.measuredTextOffsetX !== undefined &&
       raw.typography.measuredTextOffsetY !== undefined
     ) {
-      labelX = round2(raw.typography.measuredTextOffsetX);
+      // A wrapped label keeps the full content width. Its measured range
+      // already includes centering, which Figma applies to each line again.
+      if (typography?.textAlignHorizontal !== 'CENTER' || typography.isSingleLine) {
+        labelX = round2(raw.typography.measuredTextOffsetX);
+      }
       labelY = round2(raw.typography.measuredTextOffsetY);
     } else if (shouldVertCenter && innerHeight > effectiveLineH + 2) {
       labelY = round2(layout.padding.top + (innerHeight - effectiveLineH) / 2);

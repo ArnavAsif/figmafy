@@ -1,4 +1,5 @@
 import { editableCaptureOptions, restoreCaptureOptions } from './captureOptions.js';
+import { openCaptureWindow, workArea, type CaptureLaunch } from './captureWindow.js';
 import { NumberField } from './components/NumberField.js';
 import { hasPageMotion, startVisualCapture } from './visualCapture.js';
 import { useEffect, useRef, useState } from 'react';
@@ -50,17 +51,18 @@ const VIEWPORT_OPTIONS: Array<{ id: ViewportPreset; label: string; icon: typeof 
   { id: 'custom', label: 'Custom', icon: Ruler },
 ];
 
-export function App() {
+export function App({ launch }: { launch?: CaptureLaunch }) {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [showSettings, setShowSettings] = useState(false);
-  const [tabInfo, setTabInfo] = useState<ActiveTabInfo | null>(null);
-  const [options, setOptions] = useState<CaptureOptions>(DEFAULT_CAPTURE_OPTIONS);
-  const [status, setStatus] = useState<StoredCaptureState['status']>('idle');
+  const [tabInfo, setTabInfo] = useState<ActiveTabInfo | null>(launch?.tabInfo ?? null);
+  const [options, setOptions] = useState<CaptureOptions>(launch?.options ?? DEFAULT_CAPTURE_OPTIONS);
+  const [status, setStatus] = useState<StoredCaptureState['status']>(launch ? 'capturing' : 'idle');
   const [progress, setProgress] = useState<CaptureProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [capturedDoc, setCapturedDoc] = useState<Web2FigmaDocument | null>(null);
 
   const visualController = useRef<AbortController | null>(null);
+  const started = useRef(false);
   const canRecord = options.viewportPreset === 'current' &&
     (options.mode === 'full-page' || options.mode === 'visible-viewport');
 
@@ -74,7 +76,7 @@ export function App() {
     chrome.storage.local
       .get([STORAGE_OPTIONS_KEY, STORAGE_THEME_KEY])
       .then((res) => {
-        if (res[STORAGE_OPTIONS_KEY]) {
+        if (!launch && res[STORAGE_OPTIONS_KEY]) {
           const merged = restoreCaptureOptions(res[STORAGE_OPTIONS_KEY]);
           // Automatically upgrade legacy v1.0-v1.7 default limits so existing users capture 100% of long pages
           if ([4000, 12000].includes(merged.maxNodes)) merged.maxNodes = DEFAULT_CAPTURE_OPTIONS.maxNodes;
@@ -90,14 +92,14 @@ export function App() {
       })
       .catch(() => {});
 
-    chrome.runtime
+    if (!launch) chrome.runtime
       .sendMessage({ type: 'GET_ACTIVE_TAB_INFO' } satisfies ExtensionMessage)
       .then((resp) => {
         if (resp?.ok && resp.info) setTabInfo(resp.info);
       })
       .catch(() => {});
 
-    chrome.runtime
+    if (!launch) chrome.runtime
       .sendMessage({ type: 'GET_CAPTURE_STATE' } satisfies ExtensionMessage)
       .then((resp) => {
         if (resp?.ok && resp.state) {
@@ -116,7 +118,7 @@ export function App() {
         setProgress(msg.progress.stage === 'COMPLETED'
           ? { ...msg.progress, message: 'Receiving captured layers and images...' }
           : msg.progress);
-      } else if (msg.type === 'CAPTURE_READY' && !visualController.current) {
+      } else if (msg.type === 'CAPTURE_READY' && !launch && !visualController.current) {
         // The popup may have reopened in the middle of a full-page capture.
         chrome.runtime.sendMessage({ type: 'GET_CAPTURE_STATE' } satisfies ExtensionMessage)
           .then(({ state }) => {
@@ -135,6 +137,10 @@ export function App() {
       }
     };
     chrome.runtime.onMessage.addListener(listener);
+    if (launch && !started.current) {
+      started.current = true;
+      void handleStartCapture();
+    }
     return () => chrome.runtime.onMessage.removeListener(listener);
   }, []);
 
@@ -184,6 +190,18 @@ export function App() {
     setStatus('capturing');
     setProgress({ stage: 'PREPARING', percent: 3, message: 'Starting capture...' });
 
+    // A current-tab capture never changes windows. Keep its toolbar popup.
+    if (!launch && options.viewportPreset !== 'current') {
+      try {
+        await openCaptureWindow({ tabInfo, options });
+        window.close();
+      } catch (err) {
+        setStatus('error');
+        setError(err instanceof Error ? err.message : 'Unable to open capture window.');
+      }
+      return;
+    }
+
     const controller = new AbortController();
     visualController.current = controller;
     try {
@@ -203,6 +221,7 @@ export function App() {
       const resp = await chrome.runtime.sendMessage({
         type: 'REQUEST_CAPTURE',
         tabId: tabInfo.tabId,
+        workArea: workArea(),
         options: canRecord ? { ...options, recordMotion } : editableCaptureOptions(options),
       } satisfies ExtensionMessage);
 

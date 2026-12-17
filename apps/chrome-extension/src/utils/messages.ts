@@ -73,6 +73,7 @@ export type ExtensionMessage =
   | {
       type: 'REQUEST_CAPTURE';
       tabId: number;
+      workArea: { left: number; top: number; width: number; height: number; frameWidth: number };
       options: CaptureOptions;
     }
   | {

@@ -1,13 +1,14 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from './App.js';
+import { takeCaptureLaunch } from './captureWindow.js';
 import './styles.css';
 
 const rootEl = document.getElementById('root');
 if (rootEl) {
-  createRoot(rootEl).render(
+  void takeCaptureLaunch().then(launch => createRoot(rootEl).render(
     <StrictMode>
-      <App />
+      <App launch={launch} />
     </StrictMode>,
-  );
+  ));
 }

@@ -207,6 +207,40 @@ describe('Advanced v1.1.0 Web2Figma Engine Upgrades', () => {
     }
   });
 
+  it('centers both wrapped lines of a mobile product button without applying the range offset twice', async () => {
+    document.body.innerHTML = `<span style="display:flex;justify-content:center;align-items:center;
+      background:green;padding:0 24px;text-align:center;font:700 16px/24px Inter">View Product</span>`;
+    assignRect(document.querySelector('span')!, 25, 100, 149.5, 49);
+    const lines = [new DOMRect(80.14, 102.5, 39.2, 20), new DOMRect(68.94, 126.5, 61.63, 20)];
+    const createRange = document.createRange.bind(document);
+    const ranges = vi.spyOn(document, 'createRange').mockImplementation(() => {
+      const range = createRange();
+      range.getClientRects = () => lines as unknown as DOMRectList;
+      range.getBoundingClientRect = () => range.endOffset - range.startOffset === 1
+        ? lines[range.startOffset < 5 ? 0 : 1]! : new DOMRect(68.94, 102.5, 61.63, 44);
+      return range;
+    });
+    try {
+      const design = await executeWebsiteCapture({
+        options: { ...DEFAULT_CAPTURE_OPTIONS, scrollStepDelayMs: 1 },
+        machine: new CaptureStateMachine(),
+      });
+      const label = findNode(design.root, n => n.text === 'View Product')!;
+      expect(label).toMatchObject({ x: 24, width: 101.5, typography: {
+        textAlignHorizontal: 'CENTER', expectedLineCount: 2,
+      } });
+      const images = await collectImages(design, true);
+      const layers = figmaLayers(design.root, images.refs, images.blobs, images.vectors);
+      const text = layers.find(n => n.type === 'TEXT' && n.name === label.name);
+      expect(text).toMatchObject({ derivedTextData: { baselines: [
+        { firstCharacter: 0, position: { x: expect.closeTo(31.15, 2) } },
+        { firstCharacter: 5, position: { x: expect.closeTo(19.935, 2) } },
+      ] } });
+    } finally {
+      ranges.mockRestore();
+    }
+  });
+
   it('clips rotated CSS end caps and centers a padded flex label on native paste', async () => {
     document.body.innerHTML = `
       <div id="cap" style="background-color:black;rotate:180deg;clip-path:circle(100% at 0% 0%)"></div>
