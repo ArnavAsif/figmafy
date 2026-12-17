@@ -85,6 +85,7 @@ function textFields(node: DesignNode, refs: ImageRefs) {
   }
   return {
     ...textStyle(t), textData, textAutoResize: !characters.includes('\n') &&
+      (!t?.measuredLines?.length || Math.abs(t.measuredLines[0]!.width - node.width) <= 1) &&
       (t?.isSingleLine || t?.expectedLineCount === 1 || t?.whiteSpace === 'nowrap')
       ? 'WIDTH_AND_HEIGHT' : 'NONE',
     textUserLayoutVersion: 4, textExplicitLayoutVersion: 1, textBidiVersion: 1,

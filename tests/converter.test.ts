@@ -91,6 +91,19 @@ function makeRawNode(overrides: Partial<RawElementNode> = {}): RawElementNode {
 }
 
 describe('converter CSS-to-Figma engine', () => {
+  it('preserves centered grid badges and offset wrapping navigation at their browser coordinates', () => {
+    const badge = makeRawNode();
+    Object.assign(badge.geometry, { x: 30, y: 65, width: 50, height: 30 });
+    const parent = makeRawNode({ children: [badge] });
+    Object.assign(parent.layout, { display: 'grid', gridTemplateColumns: '200px' });
+    expect(mapLayout(parent, DEFAULT_CAPTURE_OPTIONS).layoutMode).toBe('NONE');
+    const link = makeRawNode();
+    Object.assign(link.geometry, { x: 90, y: 65, width: 50, height: 30 });
+    parent.children.push(link);
+    Object.assign(parent.layout, { display: 'flex', flexWrap: 'wrap' });
+    expect(mapLayout(parent, DEFAULT_CAPTURE_OPTIONS).layoutMode).toBe('NONE');
+  });
+
   it('keeps a single arrow at the end of a wrapping button row', () => {
     const arrow = makeRawNode({ id: 'arrow' });
     Object.assign(arrow.geometry, { x: 352.66, width: 50, height: 50 });

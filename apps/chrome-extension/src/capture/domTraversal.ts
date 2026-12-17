@@ -35,6 +35,7 @@ import {
 
 export interface TraversalResult {
   root: RawElementNode;
+  embeds: Map<HTMLIFrameElement, RawElementNode>;
   stats: CaptureStats;
   fontsDetected: string[];
 }
@@ -56,16 +57,44 @@ function getDirectTextNodes(el: Element): Text[] {
   return textNodes;
 }
 
+// Locate soft wraps without changing the source string or measuring every glyph.
+// One rect per line excludes bidi fragments and more complex shaping cases.
+function measureLines(text: Text, rects: DOMRect[]) {
+  if (!rects.length || rects.length > 64 || text.length > 8192 ||
+      rects.some((r, i) => i && r.top <= rects[i - 1]!.top + 2)) return undefined;
+  const range = document.createRange();
+  const lines = [{ start: 0, width: Number(rects[0]!.width.toFixed(2)) }];
+  let offset = 0;
+  for (const rect of rects.slice(1)) {
+    let lo = offset + 1;
+    let hi = text.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      range.setStart(text, mid);
+      range.setEnd(text, mid + 1);
+      if (range.getBoundingClientRect().top < rect.top - 1) lo = mid + 1;
+      else hi = mid;
+    }
+    if (lo >= text.length) return undefined;
+    offset = lo;
+    const start = text.data.slice(0, lo).trimStart().replace(/\s+/g, ' ').length;
+    if (start <= lines[lines.length - 1]!.start) return undefined;
+    lines.push({ start, width: Number(rect.width.toFixed(2)) });
+  }
+  return lines;
+}
+
 function measureTextNodeMetrics(
   textNode: Text,
   parentRect: DOMRect,
   style: CSSStyleDeclaration,
-): { rect: DOMRect; lineCount?: number; firstLineIndentPx?: number; isMeasuredFromRange: boolean } | null {
+): { rect: DOMRect; lines?: ReturnType<typeof measureLines>; lineCount?: number; firstLineIndentPx?: number; isMeasuredFromRange: boolean } | null {
   try {
     const range = document.createRange();
     range.selectNodeContents(textNode);
     const rect = range.getBoundingClientRect();
     let lineCount: number | undefined;
+    let lines: ReturnType<typeof measureLines>;
     let firstLineIndentPx: number | undefined;
     if (typeof range.getClientRects === 'function') {
       const clientRects = Array.from(range.getClientRects()).filter(
@@ -80,6 +109,7 @@ function measureTextNodeMetrics(
           }
         }
         lineCount = Math.max(1, lineTops.length);
+        if (lineCount === clientRects.length) lines = measureLines(textNode, clientRects);
 
         // CRITICAL FIX (Mixed-inline multi-line text overlap):
         // When a wrapped #text node starts mid-line right after an inline <span> (e.g. gradient span in <h1>),
@@ -100,9 +130,9 @@ function measureTextNodeMetrics(
       if (lineCount === 1 && lineHeight > 0 && style.lineHeight.endsWith('px')) {
         const lineBox = new DOMRect(rect.left, rect.top + (rect.height - lineHeight) / 2,
           rect.width, lineHeight);
-        return { rect: lineBox, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
+        return { rect: lineBox, lines, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
       }
-      return { rect, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
+      return { rect, lines, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
     }
   } catch {
     // Fall through to safe parent content box fallback
@@ -305,6 +335,7 @@ export async function traverseDomTree(
   const startMs = performance.now();
   const styleCache = new ComputedStyleCache();
   const detectedFonts = new Set<string>();
+  const embeds = new Map<HTMLIFrameElement, RawElementNode>();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
   const viewportW = window.innerWidth;
@@ -528,15 +559,16 @@ export async function traverseDomTree(
 
       const openShadowRoot =
         options.includeShadowDom !== false && el.shadowRoot ? el.shadowRoot : null;
-      const childElements = openShadowRoot
-        ? Array.from(openShadowRoot.children)
-        : Array.from(el.children);
-      const childNodesList = openShadowRoot
-        ? Array.from(openShadowRoot.childNodes)
-        : Array.from(el.childNodes);
-      const directTextNodes = openShadowRoot ? [] : getDirectTextNodes(el);
+      // Traverse the composed tree once. Unstyled slots have no box of their own.
+      const childNodesList = el instanceof HTMLSlotElement
+        ? el.assignedNodes({ flatten: true })
+        : Array.from((openShadowRoot ?? el).childNodes).flatMap((child): Node[] =>
+            child instanceof HTMLSlotElement && styleCache.get(child).display === 'contents'
+              ? child.assignedNodes({ flatten: true }) : [child]);
+      const directTextNodes = childNodesList.filter((child): child is Text =>
+        child.nodeType === Node.TEXT_NODE && Boolean(child.textContent?.trim()));
 
-      if (childElements.length === 0) {
+      if (!childNodesList.some(child => child.nodeType === Node.ELEMENT_NODE)) {
         // Pure leaf element: attach direct text directly (no synthetic wrapper needed)
         if (!directText && directTextNodes.length > 0) {
           const combined = directTextNodes
@@ -549,8 +581,9 @@ export async function traverseDomTree(
             textNodes += 1;
             // Measure actual browser line count, inline text width, and exact glyph box offset inside element
             const firstMeasured = measureTextNodeMetrics(directTextNodes[0]!, rect, style);
-            if (firstMeasured?.lineCount !== undefined) {
+            if (directTextNodes.length === 1 && firstMeasured?.lineCount !== undefined) {
               typography.measuredLineCount = firstMeasured.lineCount;
+              typography.measuredLines = firstMeasured.lines;
             }
             if (firstMeasured?.isMeasuredFromRange && firstMeasured.rect.width >= 1) {
               typography.measuredTextWidth = Number(firstMeasured.rect.width.toFixed(2));
@@ -608,6 +641,7 @@ export async function traverseDomTree(
               },
               typography: {
                 ...typography,
+                measuredLines: measured.lines,
                 ...(measured.lineCount !== undefined ? { measuredLineCount: measured.lineCount } : {}),
                 ...(measured.firstLineIndentPx
                   ? { textIndent: `${measured.firstLineIndentPx}px` }
@@ -668,10 +702,10 @@ export async function traverseDomTree(
       ? directFormText || extractVisibleInteractiveText(el, styleCache) || undefined
       : undefined;
 
-    return {
+    const node: RawElementNode = {
       id,
       tag,
-      elementId: el.id || undefined,
+      elementId: el.getAttribute('id') || undefined,
       classNames,
       role: el.getAttribute('role') || undefined,
       href: anchorHref,
@@ -690,6 +724,11 @@ export async function traverseDomTree(
       ...(el.shadowRoot ? { isShadowHost: true } : {}),
       children,
     };
+    if (tag === 'iframe' && options.includeImages && rect.width >= 160 && rect.height >= 24 &&
+        rect.right > 0 && rect.left < viewportW && rect.bottom > 0) {
+      embeds.set(el as HTMLIFrameElement, node);
+    }
+    return node;
   };
 
   const rootNode = await walk(rootElement, 0, true);
@@ -714,6 +753,7 @@ export async function traverseDomTree(
 
   return {
     root: rootNode,
+    embeds,
     fontsDetected: Array.from(detectedFonts),
     stats: {
       totalElements: nodeCounter,

@@ -56,6 +56,23 @@ function isInsideGenuinelyHiddenContext(el: Element): boolean {
   return false;
 }
 
+// Scroll handlers can replace even inline !important styles after the sweep.
+// Recover the visible pose only for observed elements that faded out again.
+export function recoverScrollPoses(poses: ReadonlyMap<HTMLElement, string>): () => void {
+  const restores: Array<() => void> = [];
+  for (const [el, transform] of poses) {
+    if (!el.isConnected || !(parseFloat(el.style.opacity) <= 0.05) ||
+        isInsideGenuinelyHiddenContext(el) || el.closest('[aria-roledescription="slide"], [inert]')) continue;
+    for (const [key, value] of [['opacity', '1'], ['transform', transform]] as const) {
+      const old = el.style.getPropertyValue(key);
+      const priority = el.style.getPropertyPriority(key);
+      restores.push(() => el.style.setProperty(key, old, priority));
+      el.style.setProperty(key, value, 'important');
+    }
+  }
+  return () => restores.forEach(restore => restore());
+}
+
 /**
  * Reversibly locks scroll-revealed elements (elements observed visible during scroll sweep,
  * plus unrevealed scroll-reveal library targets like AOS / Framer / Elementor / WOW / SAL)

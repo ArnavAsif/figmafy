@@ -192,9 +192,10 @@ function verifyAutoLayoutMatchesChrome(
   const flowChildren = parent.children.filter(isFlowChild);
   if (flowChildren.length === 0) return { matches: true };
 
-  // Skip simulation if this container has direct text that will be synthesized alongside pseudo-elements
-  if (parent.text?.trim() && flowChildren.every((c) => Boolean(c.isPseudo))) {
-    return { matches: true };
+  // The synthetic label is absent from the raw children, so its position
+  // relative to any in-flow pseudo icons cannot be simulated here.
+  if (parent.text?.trim() && flowChildren.every(c => c.isPseudo)) {
+    return { matches: false, reason: 'Preserved measured label and pseudo-element offsets.' };
   }
 
   const ordered = reversed ? [...flowChildren].reverse() : flowChildren;
@@ -364,30 +365,10 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
     const explicitGap = isColumn ? raw.layout.rowGap : raw.layout.columnGap;
     const counterGap = isColumn ? raw.layout.columnGap : raw.layout.rowGap;
 
-    // If wrapped into multiple lines, only apply Auto Layout when Figma WRAP works cleanly (single-axis flow)
-    if (!fitCheck.safe && !isWrapped) {
+    if (!fitCheck.safe) {
       return {
         ...baseNone,
-        autoLayoutHint: {
-          detected: true,
-          applied: false,
-          reason: fitCheck.reason,
-          sourceDisplay: display,
-        },
-      };
-    }
-
-    // For wrapped multi-line flex containers, check if children actually span multiple rows/cols.
-    // Figma WRAP only applies to HORIZONTAL layoutMode reliably.
-    if (isWrapped && !fitCheck.safe && axis === 'VERTICAL') {
-      return {
-        ...baseNone,
-        autoLayoutHint: {
-          detected: true,
-          applied: false,
-          reason: 'Vertical wrapped flexbox approximated with absolute coordinates.',
-          sourceDisplay: display,
-        },
+        autoLayoutHint: { detected: true, applied: false, reason: fitCheck.reason, sourceDisplay: display },
       };
     }
 
@@ -396,29 +377,16 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
     const primaryAlign = mapJustifyContent(raw.layout.justifyContent);
     const counterAlign = mapAlignItems(raw.layout.alignItems);
 
-    // Run universal geometry verification gate on single-line flex containers so Auto Layout
-    // NEVER shifts or crams children away from Chrome's real rendered positions!
-    if (!isWrapped) {
-      const geoCheck = verifyAutoLayoutMatchesChrome(
-        raw,
-        axis,
-        reversed,
-        padding,
-        spacing,
-        primaryAlign,
-        counterAlign,
-      );
-      if (!geoCheck.matches) {
-        return {
-          ...baseNone,
-          autoLayoutHint: {
-            detected: true,
-            applied: false,
-            reason: geoCheck.reason,
-            sourceDisplay: display,
-          },
-        };
-      }
+    // CSS wrap also applies to rows that currently fit. Keep wrap only
+    // when the measured children can be reproduced at the captured width.
+    const geoCheck = verifyAutoLayoutMatchesChrome(
+      raw, axis, reversed, padding, spacing, primaryAlign, counterAlign,
+    );
+    if (!geoCheck.matches) {
+      return {
+        ...baseNone,
+        autoLayoutHint: { detected: true, applied: false, reason: geoCheck.reason, sourceDisplay: display },
+      };
     }
 
     return {
@@ -457,7 +425,10 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
 
     if (options.generateAutoLayoutHints && colTracks.length === 1) {
       const fitCheck = childrenFitAutoLayoutAxis(raw.children, 'VERTICAL', false);
-      if (fitCheck.safe) {
+      const spacing = gridInfo.rowGap || fitCheck.inferredGap;
+      if (fitCheck.safe && verifyAutoLayoutMatchesChrome(
+        raw, 'VERTICAL', false, padding, spacing, 'MIN', 'MIN',
+      ).matches) {
         return {
           layoutMode: 'VERTICAL',
           primaryAxisSizingMode: 'FIXED',
@@ -466,7 +437,7 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
           counterAxisAlignItems: 'MIN',
           layoutWrap: 'NO_WRAP',
           padding,
-          itemSpacing: gridInfo.rowGap || fitCheck.inferredGap,
+          itemSpacing: spacing,
           reverseChildren: false,
           autoLayoutHint: {
             detected: true,
@@ -485,7 +456,7 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
       autoLayoutHint: {
         detected: true,
         applied: false,
-        reason: '2D CSS Grid preserved with exact child coordinates inside Frame.',
+        reason: 'CSS Grid preserved with exact child coordinates inside Frame.',
         sourceDisplay: display,
       },
       gridInfo,

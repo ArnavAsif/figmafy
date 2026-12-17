@@ -39,6 +39,7 @@ export function isElementHidden(
   if (isExtensionUiElement(el)) return true;
 
   if (style.display === 'none') return true;
+  if (style.display === 'contents') return false;
   if (style.visibility === 'hidden' || style.visibility === 'collapse') return true;
 
   const opacity = parseFloat(style.opacity);
@@ -123,7 +124,7 @@ export function isElementHidden(
   }
 
   // Zero-sized leaf elements with no visible bounding box (including 0x0 accessible screen-reader spans)
-  if (rect.width < 0.5 && rect.height < 0.5 && el.children.length === 0) {
+  if (rect.width < 0.5 && rect.height < 0.5 && el.children.length === 0 && !el.shadowRoot && el.localName !== 'slot') {
     return true;
   }
 

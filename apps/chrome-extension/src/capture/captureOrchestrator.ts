@@ -1,4 +1,5 @@
 import { attachVisualLayers, captureReference, recordMotion, requestVisual } from './visualLayers.js';
+import { captureEmbeds } from './captureEmbeds.js';
 import { AssetRegistry } from '@web2figma/asset-manager';
 import { convertCaptureToDesign } from '@web2figma/converter';
 import {
@@ -12,10 +13,12 @@ import {
 } from '@web2figma/shared-schema';
 import {
   resolvePendingAssets,
+  compactGalleryImages,
   type BackgroundAssetFetcher,
 } from '../assets/mediaExtractor.js';
 import {
   pausePageAnimations,
+  recoverScrollPoses,
   activateOptionalFonts,
   waitForFontsAndImages,
   waitForInteractiveStateDelay,
@@ -59,6 +62,8 @@ export async function executeWebsiteCapture(
   const unfilteredImageCache = new Map<string, Uint8Array>();
   const savedState = captureCurrentPageState();
   let restoreAnimations: (() => void) | null = null;
+  let poses: Map<HTMLElement, string> | undefined;
+  let restorePoses: (() => void) | undefined;
   let restoreLazyImages: (() => void) | null = null;
   let restoreFonts: (() => void) | null = null;
 
@@ -128,6 +133,7 @@ export async function executeWebsiteCapture(
       );
       pageDims = { width: prep.width, height: prep.height };
       restoreLazyImages = prep.restoreLazyImages;
+      if (useStableMode) poses = prep.visibleTransforms;
     }
 
     if (useStableMode && !restoreAnimations) {
@@ -142,6 +148,7 @@ export async function executeWebsiteCapture(
 
     // Stabilize layout via 2 requestAnimationFrame cycles so bounding rects aren't captured mid-transition
     await waitForLayoutStabilization(machine.signal, 2);
+    if (poses) restorePoses = recoverScrollPoses(poses);
 
     if (multiTargets.length > 1) {
       // Multi-section capture: capture each selected section cleanly and stack with 48px spacing
@@ -281,9 +288,16 @@ export async function executeWebsiteCapture(
       combinedRoot = traversal.root;
       combinedFonts = new Set(traversal.fontsDetected);
       combinedStats = traversal.stats;
+      if (canRecord && fullPage && !singleTarget && !options.browserReference && traversal.embeds.size) {
+        const captured = await captureEmbeds(traversal.embeds, registry, machine);
+        combinedStats.unsupportedElements -= captured;
+        combinedStats.imageNodes += captured;
+      }
     }
 
     machine.throwIfCancelled();
+    restorePoses?.();
+    restorePoses = undefined;
     const tiles = canRecord && options.browserReference
       ? await captureReference(machine, fullPage, pageDims.height, warnings) : [];
     if (canRecord && options.browserReference) await requestVisual('stop').catch(() => {});
@@ -301,6 +315,8 @@ export async function executeWebsiteCapture(
       },
       unfilteredImageCache,
     );
+    unfilteredImageCache.clear();
+    await compactGalleryImages(combinedRoot, registry, machine.signal);
 
     machine.throwIfCancelled();
     machine.transition('CONVERTING', 88, 'Converting styles and layout into Figmafy Design JSON...');
@@ -362,6 +378,7 @@ export async function executeWebsiteCapture(
     machine.transition('COMPLETED', 100, 'Capture completed!');
     return designDocument;
   } finally {
+    restorePoses?.();
     restoreFonts?.();
     if (restoreLazyImages) restoreLazyImages();
     if (restoreAnimations) restoreAnimations();

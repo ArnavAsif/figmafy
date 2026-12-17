@@ -151,6 +151,8 @@ export interface TypographyStyle {
   whiteSpace?: string;
   /** Expected number of lines as rendered in Chrome */
   expectedLineCount?: number;
+  /** UTF-16 starts in the normalized text and browser widths in CSS pixels. */
+  measuredLines?: Array<{ start: number; width: number }>;
   /** True when the browser rendered this text on a single line */
   isSingleLine?: boolean;
   /** Variable font variation settings when present */

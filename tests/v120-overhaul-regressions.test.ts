@@ -27,6 +27,7 @@ import {
 import {
   lockScrollRevealedElements,
   pausePageAnimations,
+  recoverScrollPoses,
 } from '../apps/chrome-extension/src/capture/captureState.js';
 import {
   extractCanvasImageFilter,
@@ -211,6 +212,31 @@ beforeEach(() => {
 });
 
 describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
+  it('captures slotted cards once and skips replaced fallback content and unassigned children', async () => {
+    document.body.innerHTML = '<x-slider><x-card slot="cards"><form><input name="id"><h2>Holiday offers</h2></form></x-card><p>Unused</p></x-slider>';
+    const slider = document.querySelector('x-slider')!;
+    const card = document.querySelector('x-card')!;
+    slider.attachShadow({ mode: 'open' }).innerHTML = '<slot style="display:contents" name="cards"><p>Fallback</p></slot>';
+    card.attachShadow({ mode: 'open' }).innerHTML = '<slot style="display:contents"></slot>';
+    for (const el of document.body.querySelectorAll('*')) assignRect(el, 20, 30, 400, 48);
+    const doc = await executeWebsiteCapture({
+      options: { ...DEFAULT_CAPTURE_OPTIONS, scrollStepDelayMs: 1 }, machine: new CaptureStateMachine(),
+    });
+    expect(collectSubtreeText(doc.root)).toBe('Holiday offers');
+  });
+
+  it('recovers a scroll-hidden hero without revealing a hidden slide and restores the live pose', () => {
+    document.body.innerHTML = '<div style="opacity:0;transform:translateX(-48px)"></div><div aria-hidden="true" style="opacity:0"></div>';
+    const [hero, slide] = document.querySelectorAll('div');
+    const restore = recoverScrollPoses(new Map([[hero!, 'none'], [slide!, 'none']]));
+    expect(hero!.style.opacity).toBe('1');
+    expect(hero!.style.transform).toBe('none');
+    expect(slide!.style.opacity).toBe('0');
+    restore();
+    expect(hero!.style.opacity).toBe('0');
+    expect(hero!.style.transform).toBe('translateX(-48px)');
+  });
+
   it('keeps off-page cards editable when the site hides overflow and older settings requested overlays', async () => {
     const saved = { ...DEFAULT_CAPTURE_OPTIONS, scrollStepDelayMs: 1, browserReference: true, recordMotion: true };
     const options = editableCaptureOptions(saved);
@@ -894,7 +920,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
   });
 
   it('[v1.3.0 Heavy Animations & Tipalti fidelity] settles WAAPI finite entrances, pauses infinite marquees, locks scroll-revealed AOS/Framer sections without exposing hidden menus, unwraps <picture>, and handles planar matrix3d', async () => {
-    expect(APP_VERSION).toBe('1.8.6');
+    expect(APP_VERSION).toBe('1.8.7');
     expect(SCHEMA_VERSION).toBe('1.1.0');
     expect(DEFAULT_CAPTURE_OPTIONS.maxScrollSteps).toBeGreaterThanOrEqual(45);
 

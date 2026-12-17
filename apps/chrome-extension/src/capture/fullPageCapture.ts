@@ -12,6 +12,7 @@ export interface FullPagePrepResult {
   width: number;
   height: number;
   revealedElements: Set<HTMLElement>;
+  visibleTransforms: Map<HTMLElement, string>;
   restoreLazyImages: () => void;
 }
 
@@ -99,6 +100,7 @@ function promoteLazyImagesToEager(): () => void {
 function recordRevealedInViewport(
   revealedSet: Set<HTMLElement>,
   viewportH: number,
+  visibleTransforms: Map<HTMLElement, string>,
 ): void {
   try {
     const candidates = document.querySelectorAll<HTMLElement>(
@@ -114,6 +116,9 @@ function recordRevealedInViewport(
       const op = parseFloat(cs.opacity);
       if (Number.isFinite(op) && op >= 0.8) {
         revealedSet.add(el);
+        if (el.style.opacity && r.right > 0 && r.left < window.innerWidth) {
+          visibleTransforms.set(el, cs.transform);
+        }
       }
     }
   } catch {
@@ -172,6 +177,7 @@ export async function prepareFullPageForCapture(
   const removeScrollOverride = injectInstantScrollOverride();
   const restoreLazyImages = promoteLazyImagesToEager();
   const revealedElements = new Set<HTMLElement>();
+  const visibleTransforms = new Map<HTMLElement, string>();
 
   try {
     document.documentElement.style.scrollBehavior = 'auto';
@@ -182,7 +188,7 @@ export async function prepareFullPageForCapture(
 
     // Record initially visible hero elements at y = 0
     scrollInstant(0, 0);
-    recordRevealedInViewport(revealedElements, viewportH);
+    recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
 
     // Only scroll if the page actually extends below the viewport
     if (initialDims.height > viewportH + 40) {
@@ -204,7 +210,7 @@ export async function prepareFullPageForCapture(
         );
 
         await sleep(options.scrollStepDelayMs, machine.signal);
-        recordRevealedInViewport(revealedElements, viewportH);
+        recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
 
         // Update height, but cap runaway infinite-scroll growth at 3x initial height or 45,000px
         const updated = getFullPageDimensions();
@@ -265,6 +271,7 @@ export async function prepareFullPageForCapture(
       width: finalDims.width,
       height: finalDims.height,
       revealedElements,
+      visibleTransforms,
       restoreLazyImages,
     };
   } catch (err) {

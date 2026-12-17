@@ -233,6 +233,7 @@ export function mapTypography(
     textDecoration: mapTextDecoration(raw.textDecoration),
     whiteSpace,
     expectedLineCount,
+    ...(raw.measuredLines && { measuredLines: raw.measuredLines }),
     isSingleLine,
     ...(raw.fontVariationSettings && raw.fontVariationSettings !== 'normal'
       ? { fontVariationSettings: raw.fontVariationSettings }

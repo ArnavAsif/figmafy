@@ -38,6 +38,27 @@ function capture() {
 }
 
 describe('plugin-free Figma exports', () => {
+  it('uses measured soft breaks and line widths without inserting hard returns into editable text', async () => {
+    const doc = capture();
+    const title = doc.root.children[0]!;
+    title.text = 'Hello world';
+    title.height = 48;
+    title.typography!.measuredLines = [{ start: 0, width: 50 }, { start: 6, width: 55 }];
+    title.typography!.expectedLineCount = 2;
+    const copy = await figmaClipboard(doc);
+    const clipboard = decodeFigmaData(parseClipboardHtml(copy.html).fig).message;
+    const file = await figmaFile(doc, thumbnail);
+    for (const nodes of [clipboard.nodeChanges!, parseFigBuffer(file.bytes.buffer).nodeChanges]) {
+      expect(nodes.find(n => n.type === 'TEXT')).toMatchObject({
+        textData: { characters: 'Hello world' },
+        derivedTextData: { baselines: [
+          { firstCharacter: 0, endCharacter: 6, width: 50 },
+          { firstCharacter: 6, endCharacter: 11, width: 55 },
+        ] },
+      });
+    }
+  });
+
   it('keeps SVG curves, strokes and holes editable alongside bitmap images in both outputs', async () => {
     const dom = new JSDOM();
     vi.stubGlobal('DOMParser', dom.window.DOMParser);

@@ -35,9 +35,28 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
       index += char.length;
     }
     if (!items.length) return undefined;
-    const lines: { start: number; end: number; width: number }[] = [];
+    const lines: { start: number; end: number; width: number; scale: number }[] = [];
+    // Inter is only the cached preview face. Preserve Chrome's soft breaks
+    // and line lengths even when the site's font has different advances.
+    const measured = t?.measuredLines;
+    if (measured?.length && !text.includes('\n') && measured[0]?.start === 0) {
+      const indices = new Map(items.map((item, i) => [item.index, i]));
+      indices.set(text.length, items.length);
+      for (const [i, line] of measured.entries()) {
+        const start = indices.get(line.start);
+        const end = indices.get(measured[i + 1]?.start ?? text.length);
+        if (start === undefined || end === undefined || end <= start || !(line.width > 0)) break;
+        let visibleEnd = end;
+        while (visibleEnd > start && /\s/.test(items[visibleEnd - 1]!.char)) visibleEnd--;
+        const natural = items.slice(start, visibleEnd).reduce((sum, item) => sum + item.width, 0);
+        const scale = line.width / natural;
+        if (!(scale >= 0.5 && scale <= 2)) break;
+        lines.push({ start, end, width: line.width, scale });
+      }
+      if (lines.length !== measured.length) lines.length = 0;
+    }
     const wrap = !t?.isSingleLine && t?.expectedLineCount !== 1 && t?.whiteSpace !== 'nowrap';
-    for (let start = 0; start < items.length;) {
+    for (let start = lines.length ? items.length : 0; start < items.length;) {
       let end = start, width = 0, lastBreak = start, breakWidth = 0;
       while (end < items.length) {
         const item = items[end]!;
@@ -53,7 +72,7 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
         width += item.width;
         end++;
       }
-      lines.push({ start, end, width });
+      lines.push({ start, end, width, scale: 1 });
       start = end;
     }
 
@@ -64,7 +83,8 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
     const baselines = [];
     for (const [i, line] of lines.entries()) {
       const free = node.width - line.width;
-      const x = t?.textAlignHorizontal === 'CENTER' ? free / 2 : t?.textAlignHorizontal === 'RIGHT' ? free : 0;
+      const x = t?.textAlignHorizontal === 'CENTER' ? free / 2 : t?.textAlignHorizontal === 'RIGHT' ? free
+        : i === 0 ? t?.paragraphIndentPx ?? 0 : 0;
       const lineY = top + i * lineHeight;
       const lineAscent = lineHeight / 2 + size * 0.36;
       const y = lineY + lineAscent;
@@ -82,9 +102,9 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
           commandsBlob = blobs.push({ bytes: base64ToUint8Array(path) }) - 1;
           cache.set(path, commandsBlob);
         }
-        glyphs.push({ commandsBlob, position: { x: x + cursor, y }, advance,
+        glyphs.push({ commandsBlob, position: { x: x + cursor, y }, advance: advance * line.scale,
           firstCharacter: item.index, fontSize: item.fontSize, rotation: 0 });
-        cursor += item.width;
+        cursor += item.width * line.scale;
       }
     }
     return {

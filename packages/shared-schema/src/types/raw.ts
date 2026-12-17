@@ -166,6 +166,7 @@ export interface RawTypography {
   fontLoaded?: boolean;
   /** Measured line count in the browser via Range.getClientRects() or box height */
   measuredLineCount?: number;
+  measuredLines?: import('./design.js').TypographyStyle['measuredLines'];
   /** Measured inline text glyph width via Range.getBoundingClientRect().width */
   measuredTextWidth?: number;
   /** Exact offset of first glyph rect relative to element's border-box (left, top) */

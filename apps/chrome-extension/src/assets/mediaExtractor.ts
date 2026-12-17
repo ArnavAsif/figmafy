@@ -11,10 +11,55 @@ import { extractCssBackgroundUrls } from '@web2figma/converter';
 import {
   sanitizeSvgMarkup,
   type CaptureWarning,
+  type RawElementNode,
   type RawMediaInfo,
 } from '@web2figma/shared-schema';
 
 const MAX_FIGMA_IMAGE_DIMENSION = 4096;
+
+// Large galleries can exceed Chrome's message size once PNGs become base64.
+// Preserve transparency and at least 2x the largest rendered use of each image.
+export async function compactGalleryImages(root: RawElementNode, registry: AssetRegistry, signal: AbortSignal) {
+  const assets = registry.list();
+  if (assets.reduce((sum, a) => sum + (a.byteLength ?? 0), 0) < 20 * 1024 * 1024) return;
+  const bounds = new Map<string, { width: number; height: number }>();
+  function visit(node: RawElementNode) {
+    const id = node.media?.assetId;
+    if (id && node.media?.kind === 'img') {
+      const old = bounds.get(id);
+      bounds.set(id, {
+        width: Math.max(old?.width ?? 0, node.geometry.width),
+        height: Math.max(old?.height ?? 0, node.geometry.height),
+      });
+    }
+    for (const bg of node.backgroundAssetIds ?? (node.backgroundAssetId ? [node.backgroundAssetId] : [])) {
+      bounds.set(bg, { width: Infinity, height: Infinity });
+    }
+    node.children.forEach(visit);
+  }
+  visit(root);
+  for (const asset of assets) {
+    signal.throwIfAborted();
+    const box = bounds.get(asset.id);
+    if (!box || asset.mimeType !== 'image/png' || !asset.dataUri || !asset.width || !asset.height ||
+        (asset.byteLength ?? 0) < 128 * 1024) continue;
+    const scale = Math.max(2 * box.width / asset.width, 2 * box.height / asset.height);
+    if (scale <= 0 || scale >= 0.9) continue;
+    try {
+      const source = new Image();
+      source.src = asset.dataUri;
+      await source.decode();
+      const raster = rasterizeElementToPng(source, Math.ceil(source.naturalWidth * scale), Math.ceil(source.naturalHeight * scale));
+      if (raster && raster.bytes.length < asset.byteLength!) {
+        registry.attachEmbeddedData(asset.id, raster.bytes, 'image/png', {
+          width: raster.width, height: raster.height,
+        });
+      }
+    } catch {
+      // Keep the original image when decoding fails.
+    }
+  }
+}
 
 export type BackgroundAssetFetcher = (
   url: string,
