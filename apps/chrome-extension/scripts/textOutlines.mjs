@@ -3,7 +3,7 @@ import opentype from 'opentype.js';
 
 const require = createRequire(import.meta.url);
 
-// Precompute normalized outlines at build time. No font downloads or font parser in Chrome.
+// Precompute the bundled Inter outlines for captures without a readable Inter file.
 export function textOutlines() {
   const id = 'virtual:figmafy-outlines';
   return {

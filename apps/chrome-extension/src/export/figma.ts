@@ -8,7 +8,7 @@ async function encode(doc: Web2FigmaDocument, pasteID?: number) {
   const images = await collectImages(doc, pasteID !== undefined);
   const message = {
     type: 'NODE_CHANGES', sessionID: 0, ackID: 0,
-    nodeChanges: figmaLayers(doc.root, images.refs, images.blobs, images.vectors), blobs: images.blobs,
+    nodeChanges: figmaLayers(doc.root, images.refs, images.blobs, images.vectors, doc.fontOutlines), blobs: images.blobs,
     ...(pasteID !== undefined && {
       pasteID, pasteFileKey: 'figmafy', pastePageId: pageId, pasteEditorType: 'DESIGN', isCut: false,
     }),

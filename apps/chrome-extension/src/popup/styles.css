@@ -217,7 +217,6 @@ h2 small { font-size: 11px; color: var(--text-muted); font-weight: 500; }
 .viewport-pills .pill-btn { height: 39px; padding: 0 8px; gap: 5px; font-size: 11px; }
 .pill-btn svg { flex-shrink: 0; }
 .pill-btn small { color: var(--text-muted); font-size: 10px; margin-left: auto; font-weight: 400; }
-.advanced { padding-top: 13px; border-top: 1px solid var(--border); }
 .accordion-trigger span { flex: 1; margin-left: 8px; text-align: left; }
 .accordion-trigger:hover { color: var(--accent); }
 .custom-width-row {
@@ -256,13 +255,6 @@ h2 small { font-size: 11px; color: var(--text-muted); font-weight: 500; }
   font-weight: 600;
   cursor: pointer;
   padding: 2px 0;
-}
-
-.options-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 7px 10px;
-  margin-top: 10px;
 }
 
 .checkbox-item {

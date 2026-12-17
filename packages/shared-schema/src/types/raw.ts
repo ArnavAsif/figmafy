@@ -55,7 +55,9 @@ export interface CaptureOptions {
   captureLinksAndButtons: boolean;
   /** Advanced v1.1+ capture controls */
   recordMotion?: boolean;
+  motionMode?: 'auto' | 'always' | 'off';
   browserReference?: boolean;
+  hideWidgets?: boolean;
   pauseAnimations?: boolean;
   animationMode?: AnimationCaptureMode;
   waitForFontsAndImages?: boolean;
@@ -85,6 +87,8 @@ export const DEFAULT_CAPTURE_OPTIONS: CaptureOptions = {
   preserveDimensionsAndSpacing: true,
   detectFlexboxAndGrid: true,
   generateAutoLayoutHints: true,
+  hideWidgets: true,
+  motionMode: 'auto',
   includeBordersAndShadows: true,
   captureLinksAndButtons: true,
   pauseAnimations: true,
@@ -256,6 +260,8 @@ export interface RawElementNode {
   isShadowHost?: boolean;
   /** Visible direct text belonging to this node (never duplicated across ancestors) */
   text?: string;
+  /** Whitespace between inline siblings before trimming their individual text. */
+  spaceBefore?: boolean;
   /** Total visible text across this interactive element's subtree (for button integrity diagnostics) */
   visibleTextSnapshot?: string;
   geometry: RawGeometry;

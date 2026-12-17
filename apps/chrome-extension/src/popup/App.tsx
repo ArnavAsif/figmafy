@@ -1,13 +1,11 @@
-import { editableCaptureOptions } from './captureOptions.js';
+import { editableCaptureOptions, restoreCaptureOptions } from './captureOptions.js';
 import { NumberField } from './components/NumberField.js';
-import { startVisualCapture } from './visualCapture.js';
+import { hasPageMotion, startVisualCapture } from './visualCapture.js';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  ChevronDown,
-  ChevronUp,
   Crosshair,
-  AppWindow, ArrowRight, Check, Laptop, Monitor, Moon, SlidersHorizontal, Smartphone, Sun, Tablet,
+  AppWindow, ArrowRight, Check, Laptop, Monitor, Moon, Smartphone, Sun, Tablet,
   Globe,
   Layers,
   Ruler,
@@ -19,7 +17,6 @@ import {
   APP_NAME,
   APP_VERSION,
   DEFAULT_CAPTURE_OPTIONS,
-  type CaptureInteractiveState,
   type CaptureMode,
   type CaptureOptions,
   type ViewportPreset,
@@ -53,32 +50,9 @@ const VIEWPORT_OPTIONS: Array<{ id: ViewportPreset; label: string; icon: typeof 
   { id: 'custom', label: 'Custom', icon: Ruler },
 ];
 
-const OPTION_TOGGLES: Array<{ key: keyof CaptureOptions; label: string }> = [
-  { key: 'highFidelityMode', label: 'High fidelity mode' },
-  { key: 'waitForFontsAndImages', label: 'Wait fonts & images' },
-  { key: 'preserveEditableText', label: 'Preserve editable text' },
-  { key: 'generateAutoLayoutHints', label: 'Smart Auto Layout' },
-  { key: 'includeImages', label: 'Include images' },
-  { key: 'includeSvgs', label: 'Include SVGs' },
-  { key: 'includeBackgroundImages', label: 'Background images' },
-  { key: 'includeBordersAndShadows', label: 'Borders & shadows' },
-  { key: 'includeShadowDom', label: 'Shadow DOM' },
-];
-
-const CAPTURE_STATE_OPTIONS: Array<{ id: CaptureInteractiveState; label: string }> = [
-  { id: 'current', label: 'Current Visual State' },
-  { id: 'hover', label: 'Hover State (3s prep)' },
-  { id: 'dropdown-open', label: 'Open Dropdown (3s prep)' },
-  { id: 'menu-open', label: 'Open Nav Menu (3s prep)' },
-  { id: 'modal-open', label: 'Open Modal (3s prep)' },
-  { id: 'accordion-open', label: 'Expanded Accordion (3s prep)' },
-  { id: 'tab-selected', label: 'Selected Tab (3s prep)' },
-];
-
 export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [showSettings, setShowSettings] = useState(false);
-  const [showOptions, setShowOptions] = useState(false);
   const [tabInfo, setTabInfo] = useState<ActiveTabInfo | null>(null);
   const [options, setOptions] = useState<CaptureOptions>(DEFAULT_CAPTURE_OPTIONS);
   const [status, setStatus] = useState<StoredCaptureState['status']>('idle');
@@ -101,14 +75,14 @@ export function App() {
       .get([STORAGE_OPTIONS_KEY, STORAGE_THEME_KEY])
       .then((res) => {
         if (res[STORAGE_OPTIONS_KEY]) {
-          const merged = { ...DEFAULT_CAPTURE_OPTIONS, ...res[STORAGE_OPTIONS_KEY] };
+          const merged = restoreCaptureOptions(res[STORAGE_OPTIONS_KEY]);
           // Automatically upgrade legacy v1.0-v1.7 default limits so existing users capture 100% of long pages
           if ([4000, 12000].includes(merged.maxNodes)) merged.maxNodes = DEFAULT_CAPTURE_OPTIONS.maxNodes;
           if ([25, 45, 70].includes(merged.maxScrollSteps)) {
             merged.maxScrollSteps = DEFAULT_CAPTURE_OPTIONS.maxScrollSteps;
           }
           if (merged.maxDepth === 32) merged.maxDepth = DEFAULT_CAPTURE_OPTIONS.maxDepth;
-          setOptions(editableCaptureOptions(merged));
+          setOptions(merged);
         }
         if (res[STORAGE_THEME_KEY] === 'dark' || res[STORAGE_THEME_KEY] === 'light') {
           setTheme(res[STORAGE_THEME_KEY]);
@@ -213,14 +187,23 @@ export function App() {
     const controller = new AbortController();
     visualController.current = controller;
     try {
-      if (canRecord && (options.recordMotion || options.browserReference)) {
-        await startVisualCapture(tabInfo.tabId, controller.signal);
+      let recordMotion = canRecord && options.motionMode === 'always';
+      if (canRecord && options.motionMode === 'auto') {
+        const results = await chrome.scripting.executeScript({
+          target: { tabId: tabInfo.tabId }, func: hasPageMotion, args: [options.mode === 'full-page'],
+        }).catch(() => []);
+        recordMotion = results[0]?.result === true;
+      }
+      if (controller.signal.aborted) return;
+      if (canRecord && (recordMotion || options.browserReference)) {
+        // The content script can still sample the active tab if video is unavailable.
+        await startVisualCapture(tabInfo.tabId, controller.signal).catch(() => {});
       }
       if (controller.signal.aborted) return;
       const resp = await chrome.runtime.sendMessage({
         type: 'REQUEST_CAPTURE',
         tabId: tabInfo.tabId,
-        options: canRecord ? options : editableCaptureOptions(options),
+        options: canRecord ? { ...options, recordMotion } : editableCaptureOptions(options),
       } satisfies ExtensionMessage);
 
       if (controller.signal.aborted) return;
@@ -404,96 +387,11 @@ export function App() {
 
             </section>
 
-            <section className="advanced">
-              <button
-                type="button"
-                className="accordion-trigger" aria-expanded={showOptions}
-                onClick={() => setShowOptions((v) => !v)}
-              >
-                <SlidersHorizontal size={16} /><span>Advanced settings</span>
-                {showOptions ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-              </button>
-              {showOptions && (
-                <div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 7, marginTop: 10 }}>
-                    <select
-                      className="input"
-                      style={{ width: '100%' }}
-                      value={options.animationMode ?? (options.pauseAnimations === false ? 'current-state' : 'stable')}
-                      onChange={(e) => {
-                        const mode = e.target.value as 'stable' | 'current-state';
-                        persistOptions({
-                          ...options,
-                          animationMode: mode,
-                          pauseAnimations: mode === 'stable',
-                        });
-                      }}
-                    >
-                      <option value="stable">Freeze animations for editing</option>
-                      <option value="current-state">Keep current animation frame</option>
-                    </select>
-                    <select
-                      className="input"
-                      style={{ width: '100%' }}
-                      value={options.captureState ?? 'current'}
-                      onChange={(e) => {
-                        const nextState = e.target.value as CaptureInteractiveState;
-                        persistOptions({
-                          ...options,
-                          captureState: nextState,
-                          stateCaptureDelayMs: nextState === 'current' ? 0 : 3000,
-                        });
-                      }}
-                    >
-                      {CAPTURE_STATE_OPTIONS.map((st) => (
-                        <option key={st.id} value={st.id}>
-                          {st.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {options.captureState && options.captureState !== 'current' && (
-                    <p className="hint-text">
-                      Gives a 3-second countdown so you can safely open/hover the element on the page
-                      without executing untrusted scripts.
-                    </p>
-                  )}
-                  {canRecord && (
-                    <div style={{ marginTop: 10 }}>
-                      <label className="checkbox-item">
-                        <input type="checkbox" checked={!!options.recordMotion}
-                          onChange={(e) => setOptions({ ...options, recordMotion: e.target.checked })} />
-                        Record motion - 4s GIF of visible changes
-                      </label>
-                      <label className="checkbox-item">
-                        <input type="checkbox" checked={!!options.browserReference}
-                          onChange={(e) => setOptions({ ...options, browserReference: e.target.checked })} />
-                        Browser reference - screenshot over editable layers
-                      </label>
-                      <p className="hint-text">
-                        Both options apply to the next capture only. Leave them off for editable layers only.
-                        Hide the reference layer to edit. Use Present in Figma for playback.
-                      </p>
-                    </div>
-                  )}
-                  {!canRecord && (
-                    <p className="hint-text">For motion recording, choose Current Tab with Full Page or Viewport.</p>
-                  )}
-                  <div className="options-grid">
-                    {OPTION_TOGGLES.map(({ key, label }) => (
-                      <label key={key} className="checkbox-item">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(options[key])}
-                          onChange={e => persistOptions({ ...options, [key]: e.target.checked })}
-                        />
-                        <span>{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </section>
+            {canRecord && options.motionMode !== 'off' && (
+              <p className="hint-text" style={{ marginTop: 0 }}>
+                {options.motionMode === 'always' ? 'Motion recording on.' : 'Auto-records detected motion as GIFs.'} Keep this tab active.
+              </p>
+            )}
 
             {error && (
               <div className="alert danger">

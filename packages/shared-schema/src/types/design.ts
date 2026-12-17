@@ -134,6 +134,10 @@ export interface Constraints {
 
 export interface TypographyStyle {
   fontFamily: string;
+  /** Internal OpenType names can differ from CSS aliases and weight labels. */
+  fontStyleName?: string;
+  fontPostscript?: string;
+  fontFaceId?: string;
   fontFallbacks: string[];
   fontSize: number;
   fontWeight: number;
@@ -152,7 +156,7 @@ export interface TypographyStyle {
   /** Expected number of lines as rendered in Chrome */
   expectedLineCount?: number;
   /** UTF-16 starts in the normalized text and browser widths in CSS pixels. */
-  measuredLines?: Array<{ start: number; width: number }>;
+  measuredLines?: Array<{ start: number; width: number; x?: number }>;
   /** True when the browser rendered this text on a single line */
   isSingleLine?: boolean;
   /** Variable font variation settings when present */
@@ -369,6 +373,8 @@ export interface QualityReport {
 
 export interface Web2FigmaDocument {
   schemaVersion: string;
+  /** Only glyphs used by this capture, keyed by fontFaceId then character. */
+  fontOutlines?: Record<string, Record<string, { path: string; advance: number }>>;
   metadata: CaptureMetadata;
   root: DesignNode;
   assets: Record<string, AssetManifestEntry>;

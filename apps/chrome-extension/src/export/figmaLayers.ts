@@ -1,5 +1,5 @@
 import { createGlyphWriter } from './textGlyphs.js';
-import type { DesignNode, Paint, RGBA, TypographyStyle } from '@web2figma/shared-schema';
+import type { DesignNode, Paint, RGBA, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
 import type { ImageRefs } from './figmaImages.js';
 import type { SvgShape } from './figmaVectors.js';
 
@@ -53,7 +53,8 @@ function textStyle(t?: TypographyStyle) {
   let style = weights[weight - 1] ?? 'Regular';
   if (t?.fontStyle === 'ITALIC') style = style === 'Regular' ? 'Italic' : style + ' Italic';
   return {
-    fontName: { family: clean(t?.fontFamily || 'Inter'), style, postscript: '' },
+    fontName: { family: clean(t?.fontFamily || 'Inter'), style: clean(t?.fontStyleName || style),
+      postscript: clean(t?.fontPostscript || '') },
     fontSize: t?.fontSize ?? 16,
     lineHeight: t?.lineHeightPx ? { value: t.lineHeightPx, units: 'PIXELS' }
       : t?.lineHeightPercent ? { value: t.lineHeightPercent / 100, units: 'RAW' }
@@ -146,8 +147,9 @@ export function figmaLayers(
   refs: ImageRefs,
   blobs: { bytes: Uint8Array }[] = [],
   vectors = new Map<DesignNode, SvgShape[]>(),
+  outlines?: Web2FigmaDocument['fontOutlines'],
 ) {
-  const derivedText = createGlyphWriter(blobs);
+  const derivedText = createGlyphWriter(blobs, outlines);
   const rootId = { sessionID: 1, localID: 1 };
   const nodeChanges: Record<string, unknown>[] = [
     { ...base, guid: documentId, type: 'DOCUMENT', name: 'Document', documentColorProfile: 'SRGB',

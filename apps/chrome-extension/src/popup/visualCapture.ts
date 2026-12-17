@@ -3,6 +3,40 @@ import { uint8ArrayToBase64 } from '@web2figma/asset-manager';
 import type { VisualRequest, VisualSlice } from '../utils/messages.js';
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+export const MOTION_DURATION_MS = 4000;
+
+// Runs before opening a stream. Keep self-contained for scripting.executeScript.
+export async function hasPageMotion(fullPage: boolean) {
+  const eligible = (el: Element) => {
+    const box = el.getBoundingClientRect();
+    return box.width >= 8 && box.height >= 8 && box.right > 0 && box.left < innerWidth &&
+      (fullPage || (box.bottom > 0 && box.top < innerHeight)) && getComputedStyle(el).visibility === 'visible';
+  };
+  for (const animation of document.getAnimations()) {
+    const effect = animation.effect as KeyframeEffect | null;
+    if (!effect?.target || !eligible(effect.target)) continue;
+    if (animation.playState === 'running') return true;
+    if (animation.playState === 'finished' && 'animationName' in animation) {
+      const frames = effect.getKeyframes();
+      if (Number(frames[0]?.opacity) === 0 && Number(frames.at(-1)?.opacity) === 1) return true;
+    }
+  }
+  for (const el of document.querySelectorAll('canvas, video, svg animate, svg animateMotion, svg animateTransform, img[src*=".gif" i]')) {
+    if (el instanceof HTMLVideoElement && el.paused && !el.autoplay && !el.loop) continue;
+    if (eligible(el instanceof SVGElement ? el.ownerSVGElement ?? el : el)) return true;
+  }
+  // JS-driven carousels can bypass the Web Animations API.
+  const elements = Array.from(document.querySelectorAll('[style*="transform"], [style*="opacity"]'))
+    .filter(eligible).slice(0, 48);
+  if (!elements.length) return false;
+  const state = (el: Element) => {
+    const style = getComputedStyle(el);
+    return style.transform + '/' + style.opacity;
+  };
+  const before = elements.map(state);
+  await new Promise(resolve => setTimeout(resolve, 180));
+  return elements.some((el, i) => state(el) !== before[i]);
+}
 
 // Ignore small color fluctuations from the video conversion. Include the full
 // path of moving pixels, so still portions of the design remain editable.
@@ -28,23 +62,62 @@ export function motionBounds(frames: Uint8ClampedArray[], width: number, height:
   return { x, y, width: Math.min(width, right + 4) - x, height: Math.min(height, bottom + 4) - y };
 }
 
+// Figma displays the first frame until Present starts. A scroll-triggered
+// animation often begins with an empty card. Sample edges inside the moving
+// region so a static header cannot dominate the choice of loop start.
+export function motionStart(frames: Uint8ClampedArray[], stride: number,
+  area: { x: number; y: number; width: number; height: number }) {
+  const step = Math.max(1, Math.ceil(Math.sqrt(area.width * area.height / 32000)));
+  let first = 0, best = 0, index = 0;
+  for (const [i, frame] of frames.entries()) {
+    let score = 0;
+    for (let y = area.y + step; y < area.y + area.height; y += step) {
+      for (let x = area.x + step; x < area.x + area.width; x += step) {
+        const offset = (y * stride + x) * 4;
+        for (let c = offset; c < offset + 3; c++) {
+          if (Math.abs(frame[c]! - frame[c - step * 4]!) > 20 ||
+              Math.abs(frame[c]! - frame[c - step * stride * 4]!) > 20) {
+            score++;
+            break;
+          }
+        }
+      }
+    }
+    if (!i) first = score;
+    if (score > best) { best = score; index = i; }
+  }
+  return best > first * 1.25 + 20 ? index : 0;
+}
+
 export async function encodeMotion(frames: Uint8ClampedArray[], width: number, height: number,
   times: number[], signal: AbortSignal) {
   const area = motionBounds(frames, width, height);
   if (!area) return null;
   const gif = GIFEncoder();
   const pixels = new Uint8ClampedArray(area.width * area.height * 4);
-  for (const [index, frame] of frames.entries()) {
+  const startFrame = motionStart(frames, width, area);
+  // Calculate delays in the original order before rotating the loop.
+  let elapsed = 0;
+  const delays = frames.map((_, index) => {
+    const remaining = frames.length - index - 1;
+    const next = remaining ? Math.round((times[index + 1]! - times[0]!) / 10) * 10 : MOTION_DURATION_MS;
+    const end = Math.min(MOTION_DURATION_MS - remaining * 30, Math.max(elapsed + 30, next));
+    const delay = end - elapsed;
+    elapsed = end;
+    return delay;
+  });
+  for (let i = 0; i < frames.length; i++) {
     signal.throwIfAborted();
+    const index = (i + startFrame) % frames.length;
+    const frame = frames[index]!;
     for (let row = 0; row < area.height; row++) {
       const start = ((area.y + row) * width + area.x) * 4;
       pixels.set(frame.subarray(start, start + area.width * 4), row * area.width * 4);
     }
     const palette = quantize(pixels, 256);
-    const delay = index + 1 < times.length ? times[index + 1]! - times[index]! : 100;
     gif.writeFrame(applyPalette(pixels, palette), area.width, area.height,
-      { palette, delay: Math.max(30, delay), repeat: 0 });
-    if (index % 3 === 0) await wait(0);
+      { palette, delay: delays[index]!, repeat: 0 });
+    if (i % 3 === 0) await wait(0);
   }
   gif.finish();
   const bytes = gif.bytes();
@@ -77,11 +150,13 @@ async function readVisual(video: HTMLVideoElement, request: VisualRequest,
   const frames: Uint8ClampedArray[] = [];
   const times: number[] = [];
   const start = performance.now();
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < MOTION_DURATION_MS / 100; i++) {
     await wait(Math.max(0, start + i * 100 - performance.now()));
     signal.throwIfAborted();
     if (video.paused || video.ended) throw new Error('Tab recording stopped.');
-    times.push(performance.now());
+    const now = performance.now();
+    if (now - start >= MOTION_DURATION_MS) break;
+    times.push(now);
     ctx.drawImage(video, 0, 0, width * sx, height * sy, 0, 0, w, h);
     frames.push(ctx.getImageData(0, 0, w, h).data);
   }

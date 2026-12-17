@@ -7,6 +7,7 @@ import type {
   VisualMismatchItem,
   Web2FigmaDocument,
 } from '@web2figma/shared-schema';
+import { splitFontFamilies } from './typographyMapper.js';
 
 function collectSubtreeText(node: DesignNode): string {
   const parts: string[] = [];
@@ -54,10 +55,7 @@ export function buildQualityReport(
   const indexRaw = (n: RawElementNode): void => {
     rawById.set(n.id, n);
     if (n.typography.fontLoaded === false) {
-      const primary = n.typography.fontFamily
-        .split(',')[0]
-        ?.trim()
-        .replace(/^['"]+|['"]+$/g, '');
+      const primary = splitFontFamilies(n.typography.fontFamily)[0];
       if (primary) unloadedFonts.add(primary);
     }
     for (const c of n.children) indexRaw(c);

@@ -1,5 +1,28 @@
 import { EXTENSION_IGNORE_ATTR } from './visibility.js';
 
+// A stylesheet also covers late-mounted widgets. Leave consent, focus,
+// dialogs and the site's saved preferences under the user's control.
+export function hideCaptureWidgets(): () => void {
+  const style = document.createElement('style');
+  style.setAttribute(EXTENSION_IGNORE_ATTR, 'true');
+  style.textContent = `
+    #CybotCookiebotDialogModal, #CybotCookiebotDialog, #CybotCookiebotDialogBodyUnderlay,
+    #CookiebotWidget, .CybotCookiebotOffscreenIframe, #onetrust-consent-sdk, #ot-sdk-btn-floating,
+    #onetrust-banner-sdk, #cookie-law-info-bar, .cky-consent-container, .cky-overlay,
+    #maya-shadow-root, #intercom-container, #hubspot-messages-iframe-container,
+    #drift-widget-container, .crisp-client, #chat-widget-container, #qualified-launcher,
+    #qualified-messenger, #qualified-chat, #qualified-container, #chat-widget, #chat-widget-minimized,
+    #q-messenger, #q-messenger-frame, #chatwoot_live_chat_widget,
+    .woot-widget-holder, #tidio-chat, #fc_frame,
+    iframe[src*="qualified.com/messenger"], iframe[src*="widget.intercom.io"],
+    iframe[title*="chat widget" i], iframe[title*="chat launcher" i],
+    iframe[title*="chat window" i], iframe[title*="chat messenger" i],
+    #CybotCookiebotDialogModal::backdrop { display: none !important; }
+  `;
+  (document.head || document.documentElement).appendChild(style);
+  return () => style.remove();
+}
+
 const SCROLL_REVEAL_SELECTOR = [
   '[data-aos]',
   '.aos-init',

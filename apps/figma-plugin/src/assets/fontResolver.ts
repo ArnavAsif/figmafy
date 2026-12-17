@@ -1,6 +1,10 @@
 import type { TypographyStyle } from '@web2figma/shared-schema';
 import type { FontFallbackRecord } from '../messages.js';
 
+function familyKey(name: string) {
+  return name.replace(/^__|_[a-f0-9]{6,}$/gi, '').replace(/[\s_-]+/g, '').toLowerCase();
+}
+
 function getStyleCandidates(weight: number, italic: boolean): string[] {
   const baseByWeight: Record<number, string[]> = {
     100: ['Thin', 'Hairline', 'ExtraLight', 'Regular'],
@@ -41,15 +45,14 @@ export class FontResolver {
   private readonly failed = new Set<string>();
   private readonly fallbacks = new Map<string, FontFallbackRecord>();
   private availableByLowerFamily: Map<string, FontName[]> | null = null;
-  private initializedCatalog = false;
+  private readonly familyAliases = new Map<string, FontName[]>();
+  private catalogReady?: Promise<void>;
 
   private key(font: FontName): string {
     return `${font.family}::${font.style}`;
   }
 
   private async ensureCatalog(): Promise<void> {
-    if (this.initializedCatalog) return;
-    this.initializedCatalog = true;
     try {
       if (typeof figma.listAvailableFontsAsync === 'function') {
         const list = await figma.listAvailableFontsAsync();
@@ -58,7 +61,11 @@ export class FontResolver {
           const lower = item.fontName.family.toLowerCase();
           const bucket = map.get(lower);
           if (bucket) bucket.push(item.fontName);
-          else map.set(lower, [item.fontName]);
+          else {
+            const family = [item.fontName];
+            map.set(lower, family);
+            this.familyAliases.set(familyKey(lower), family);
+          }
         }
         this.availableByLowerFamily = map;
       }
@@ -85,12 +92,11 @@ export class FontResolver {
   private async tryLoadFamily(family: string, styleCandidates: string[]): Promise<FontName | null> {
     if (this.availableByLowerFamily) {
       const fontsForFamily = this.availableByLowerFamily.get(family.toLowerCase());
-      if (!fontsForFamily || fontsForFamily.length === 0) {
-        return null;
-      }
+      const candidates = fontsForFamily ?? this.familyAliases.get(familyKey(family));
+      if (!candidates?.length) return null;
       // Match best candidate style using exact catalog casing
       for (const wanted of styleCandidates) {
-        const match = fontsForFamily.find(
+        const match = candidates.find(
           (f) => f.style.toLowerCase().replace(/\s+/g, '') === wanted.toLowerCase().replace(/\s+/g, ''),
         );
         if (match && (await this.tryLoad(match))) {
@@ -99,7 +105,7 @@ export class FontResolver {
       }
       // Fallback to first available style in the SAME family before switching families
       const fallbackSameFamily =
-        fontsForFamily.find((f) => /regular|normal|book/i.test(f.style)) ?? fontsForFamily[0];
+        candidates.find((f) => /regular|normal|book/i.test(f.style)) ?? candidates[0];
       if (fallbackSameFamily && (await this.tryLoad(fallbackSameFamily))) {
         return fallbackSameFamily;
       }
@@ -128,13 +134,14 @@ export class FontResolver {
   }
 
   async resolveAndLoad(typo?: TypographyStyle): Promise<FontName> {
-    await this.ensureCatalog();
+    await (this.catalogReady ??= this.ensureCatalog());
 
     const requestedFamily = typo?.fontFamily || 'Inter';
     const weight = typo?.fontWeight ?? 400;
     const isItalic = typo?.fontStyle === 'ITALIC';
     const requestedLabel = `${requestedFamily} (${weight}${isItalic ? ' Italic' : ''})`;
     const styleCandidates = getStyleCandidates(weight, isItalic);
+    if (typo?.fontStyleName) styleCandidates.unshift(typo.fontStyleName);
 
     // 1. Try exact requested family across matching weight styles
     const exact = await this.tryLoadFamily(requestedFamily, styleCandidates);

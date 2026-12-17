@@ -14,24 +14,30 @@ const GENERIC_FAMILIES = new Set([
   'ui-rounded',
   '-apple-system',
   'blinkmacsystemfont',
-  'segoe ui',
   'emoji',
   'math',
   'fangsong',
 ]);
 
-function parseFontStack(rawFontFamily: string): { primary: string; fallbacks: string[] } {
-  const parts = rawFontFamily
-    .split(',')
+export function splitFontFamilies(rawFontFamily: string): string[] {
+  return (rawFontFamily.match(/"[^"]*"|'[^']*'|[^,'"]+/g) ?? [])
     .map((f) => f.trim().replace(/^['"]+|['"]+$/g, '').trim())
     .filter(Boolean);
+}
+
+export function isGenericFamily(family: string): boolean {
+  return GENERIC_FAMILIES.has(family.toLowerCase());
+}
+
+function parseFontStack(rawFontFamily: string): { primary: string; fallbacks: string[] } {
+  const parts = splitFontFamilies(rawFontFamily);
 
   if (parts.length === 0) {
     return { primary: 'Inter', fallbacks: ['Roboto'] };
   }
 
   // Prefer the first concrete (non-generic) font family if available
-  const firstConcrete = parts.find((f) => !GENERIC_FAMILIES.has(f.toLowerCase()));
+  const firstConcrete = parts.find((f) => !isGenericFamily(f));
   if (firstConcrete) {
     return {
       primary: firstConcrete,
@@ -41,9 +47,12 @@ function parseFontStack(rawFontFamily: string): { primary: string; fallbacks: st
 
   // Map generic families to reliable Figma defaults
   const first = parts[0]!.toLowerCase();
-  if (first.includes('mono')) return { primary: 'Roboto Mono', fallbacks: ['Inter'] };
+  if (first.includes('mono')) return { primary: 'Courier New', fallbacks: ['Roboto Mono'] };
   if (first === 'serif' || first === 'ui-serif') return { primary: 'Georgia', fallbacks: ['Inter'] };
-  return { primary: 'Inter', fallbacks: ['Roboto'] };
+  if (first === 'system-ui' || first === 'ui-sans-serif' || first === '-apple-system' || first === 'blinkmacsystemfont') {
+    return { primary: 'Segoe UI', fallbacks: ['Arial', 'Roboto'] };
+  }
+  return { primary: 'Arial', fallbacks: ['Roboto'] };
 }
 
 function parseFontWeight(rawWeight: string): number {

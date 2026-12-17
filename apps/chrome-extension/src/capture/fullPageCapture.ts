@@ -1,6 +1,7 @@
 import type { CaptureOptions, CaptureWarning } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
 import { EXTENSION_IGNORE_ATTR } from './visibility.js';
+import { captureVisibleSurfaces } from './captureEmbeds.js';
 
 export interface SavedPageState {
   scrollX: number;
@@ -13,6 +14,7 @@ export interface FullPagePrepResult {
   height: number;
   revealedElements: Set<HTMLElement>;
   visibleTransforms: Map<HTMLElement, string>;
+  canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement>;
   restoreLazyImages: () => void;
 }
 
@@ -45,6 +47,120 @@ function scrollInstant(x: number, y: number): void {
   } catch {
     // Ignore in restricted environments
   }
+}
+
+// Scripted parallax can keep easing back for many frames after scrollY
+// reaches zero. Wait only for visible transformed content, with a hard cap
+// for scripts that animate continuously.
+async function settleTopTransforms(signal: AbortSignal) {
+  const targets = Array.from(document.querySelectorAll<HTMLElement>('[style*="transform"]'))
+    .filter(el => {
+      const r = el.getBoundingClientRect();
+      return r.bottom > 0 && r.top < window.innerHeight && r.width >= 80 && r.height >= 24;
+    }).slice(0, 32);
+  if (!targets.length) return;
+  let last = targets.map(el => el.getBoundingClientRect());
+  let stable = 0;
+  for (let i = 0; i < 25 && stable < 2; i++) {
+    await sleep(40, signal);
+    const next = targets.map(el => el.getBoundingClientRect());
+    const moving = next.some((r, j) => Math.abs(r.left - last[j]!.left) > 0.15 ||
+      Math.abs(r.top - last[j]!.top) > 0.15);
+    stable = moving ? 0 : stable + 1;
+    last = next;
+  }
+}
+
+// Lazy dashboards can mount after their scroll step and clear on exit.
+// Revisit up to four rows and keep the most detailed visible frame per
+// canvas. Score a thumbnail to avoid reading every full frame back to JS.
+async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: boolean) {
+  const frames = new Map<HTMLCanvasElement, HTMLCanvasElement>();
+  const candidates = Array.from(document.querySelectorAll('canvas')).filter(el => {
+    const r = el.getBoundingClientRect();
+    return r.right > 0 && r.left < window.innerWidth && r.width >= 100 && r.height >= 60 &&
+      getComputedStyle(el).visibility === 'visible';
+  }).slice(0, 16);
+  if (!candidates.length) return frames;
+  const thumbnail = document.createElement('canvas');
+  thumbnail.width = 96;
+  thumbnail.height = 54;
+  const stride = thumbnail.width * 4;
+  const ctx = thumbnail.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return frames;
+  let budget = 8_000_000; // At most 32 MB of cached RGBA pixels.
+  for (let row = 0; row < 4 && candidates.length && budget > 0; row++) {
+    const first = candidates[0]!.getBoundingClientRect();
+    const center = first.top + first.height / 2;
+    const group = candidates.filter(el => {
+      const r = el.getBoundingClientRect();
+      return Math.abs(r.top + r.height / 2 - center) < window.innerHeight * 0.35;
+    });
+    for (const el of group) candidates.splice(candidates.indexOf(el), 1);
+    scrollInstant(0, window.scrollY + center - window.innerHeight / 2);
+    machine.transition('SCROLLING_LAZY_LOAD', 26, 'Waiting for canvas artwork...');
+    const scores = new Map<HTMLCanvasElement, number>();
+    const unreadable = new Set<HTMLCanvasElement>();
+    let stable = 0;
+    for (let sample = 0; sample < 12; sample++) {
+      await sleep(300, machine.signal);
+      let changed = false;
+      for (const el of group) {
+        if (!el.isConnected || !el.width || !el.height || unreadable.has(el)) continue;
+        try {
+          ctx.clearRect(0, 0, 96, 54);
+          ctx.drawImage(el, 0, 0, 96, 54);
+          const pixels = ctx.getImageData(0, 0, 96, 54).data;
+          let score = 0;
+          for (let i = 0; i < pixels.length; i++) {
+            if ((i % stride >= 4 && Math.abs(pixels[i]! - pixels[i - 4]!) > 12) ||
+                (i >= stride && Math.abs(pixels[i]! - pixels[i - stride]!) > 12)) score++;
+          }
+          if (score <= (scores.get(el) ?? 0)) continue;
+          const saved = frames.get(el) ?? document.createElement('canvas');
+          // A Retina backing store can be several times larger than the
+          // displayed box. Fit the whole surface into the CSS aspect ratio.
+          const rect = el.getBoundingClientRect();
+          if (rect.width < 1 || rect.height < 1) continue;
+          const scale = Math.min(2, Math.max(el.width / rect.width, el.height / rect.height),
+            Math.sqrt(2_000_000 / (rect.width * rect.height)));
+          const width = Math.max(1, Math.round(rect.width * scale));
+          const height = Math.max(1, Math.round(rect.height * scale));
+          const cost = width * height - (frames.has(el) ? saved.width * saved.height : 0);
+          if (cost > budget) continue;
+          saved.width = width;
+          saved.height = height;
+          saved.getContext('2d')!.drawImage(el, 0, 0, width, height);
+          budget -= cost;
+          frames.set(el, saved);
+          scores.set(el, score);
+          changed = true;
+        } catch {
+          // A tainted source must not prevent reading the next canvas.
+          unreadable.add(el);
+          thumbnail.width = 96;
+        }
+      }
+      stable = changed ? 0 : stable + 1;
+      if (sample >= 8 && stable >= 3 && group.every(el => (scores.get(el) ?? 0) > 200)) break;
+    }
+    // WebGL can clear its drawing buffer after compositing. Read only visible
+    // blank/unreadable canvases while the row is still centered on screen.
+    const missing = group.filter(el => !frames.has(el));
+    if (canSampleTab && missing.length) {
+      try {
+        await captureVisibleSurfaces(missing, (el, snapshot) => {
+          const cost = snapshot.width * snapshot.height;
+          if (cost > budget) return;
+          frames.set(el, snapshot);
+          budget -= cost;
+        });
+      } catch {
+        machine.throwIfCancelled();
+      }
+    }
+  }
+  return frames;
 }
 
 function injectInstantScrollOverride(): () => void {
@@ -173,6 +289,7 @@ export async function prepareFullPageForCapture(
   machine: CaptureStateMachine,
   warnings: CaptureWarning[],
   onBeforeReturnToTop?: (revealedElements: Set<HTMLElement>) => void,
+  canSampleTab = false,
 ): Promise<FullPagePrepResult> {
   const removeScrollOverride = injectInstantScrollOverride();
   const restoreLazyImages = promoteLazyImagesToEager();
@@ -253,6 +370,9 @@ export async function prepareFullPageForCapture(
       }
     }
 
+    const canvasFrames = options.includeImages && options.animationMode === 'stable' && initialDims.height > viewportH + 40
+      ? await collectCanvasFrames(machine, canSampleTab) : new Map<HTMLCanvasElement, HTMLCanvasElement>();
+
     // CRITICAL FIX (Bidirectional ScrollTrigger / AOS / Framer Motion):
     // Lock animations & revealed elements BEFORE scrolling back to (0, 0) so scroll-back
     // never reverses lower sections back to `opacity: 0`!
@@ -265,6 +385,9 @@ export async function prepareFullPageForCapture(
       if (window.scrollY <= 1) break;
       scrollInstant(0, 0);
     }
+    if (onBeforeReturnToTop && initialDims.height > viewportH + 40) {
+      await settleTopTransforms(machine.signal);
+    }
 
     const finalDims = getFullPageDimensions();
     return {
@@ -272,6 +395,7 @@ export async function prepareFullPageForCapture(
       height: finalDims.height,
       revealedElements,
       visibleTransforms,
+      canvasFrames,
       restoreLazyImages,
     };
   } catch (err) {

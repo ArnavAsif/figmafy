@@ -98,6 +98,36 @@ export function SettingsPanel({
 
       <div className="settings-row">
         <div>
+          <div className="settings-title">Motion GIFs</div>
+          <div className="settings-desc">Current tab only. Up to 3 clips, 4 seconds each.</div>
+        </div>
+        <select className="input" aria-label="Motion GIFs" value={options.motionMode ?? 'auto'}
+          onChange={e => onChangeOptions({ ...options, motionMode: e.target.value as CaptureOptions['motionMode'] })}>
+          <option value="auto">Auto</option>
+          <option value="always">Always</option>
+          <option value="off">Off</option>
+        </select>
+      </div>
+      <label className="settings-row checkbox-item">
+        Hide cookie and chat widgets
+        <input type="checkbox" checked={!!options.hideWidgets}
+          onChange={e => onChangeOptions({ ...options, hideWidgets: e.target.checked })} />
+      </label>
+      <label className="settings-row checkbox-item">
+        Capture delay for menus and hover states (3s)
+        <input type="checkbox" checked={!!options.stateCaptureDelayMs}
+          onChange={e => onChangeOptions({ ...options, stateCaptureDelayMs: e.target.checked ? 3000 : 0 })} />
+      </label>
+      {options.viewportPreset === 'current' && (options.mode === 'full-page' || options.mode === 'visible-viewport') && (
+        <label className="settings-row checkbox-item">
+          Add screenshot overlay to next capture
+          <input type="checkbox" checked={!!options.browserReference}
+            onChange={e => onChangeOptions({ ...options, browserReference: e.target.checked })} />
+        </label>
+      )}
+
+      <div className="settings-row">
+        <div>
           <div className="settings-title">Max Captured Elements</div>
           <div className="settings-desc">Prevents slowdowns on huge pages (500 – 25,000)</div>
         </div>

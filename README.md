@@ -6,6 +6,8 @@ All processing runs **100% locally** inside Chrome and Figma. No backend server,
 
 For **Full Page Capture** at the current tab size, keep the tab active until capture finishes. With images enabled, Figmafy can briefly scroll to embedded players and widgets and save visible iframe crops as still images. It uses the active tab screenshot permission and keeps the surrounding page editable. Covered or oversized frames may be skipped. Close any unwanted dialogs before capture so they aren't included in the design.
 
+Open **Text fonts** in Capture Preview to see the families used by the exported layers. When Chrome can read a loaded web font, Figmafy resolves its internal family and style names and caches the used glyph outlines for Copy to Figma and .fig files. Font files are not installed. Editing requires the corresponding fonts in Figma. Restricted fonts, unsupported scripts and unavailable web fonts may render differently.
+
 ---
 
 ## Architecture
@@ -37,8 +39,8 @@ web2figma/
   - **Multi-Section Capture**: Pin multiple sections across a page with numbered overlays (preventing duplicate/nested overlaps) and merge them cleanly into one organized vertical design document.
   - **Visible Viewport Capture**: Captures only elements intersecting the currently visible viewport.
 - **Interactive State & Stability Controls**:
-  - **Pause Animations** (reversible CSS injection freezing animations/transitions during capture) & **Wait for Images & Fonts** (`document.fonts.ready` + pending image decode).
-  - **Capture State Selector**: Current State, Hover State, Open Dropdown, Open Nav Menu, Open Modal, Expanded Accordion, or Selected Tab (with optional 3-second prep countdown — never executes untrusted scripts).
+  - Captures wait for fonts and images, settle finite animations and pause looping CSS effects while measuring editable layers.
+  - Turn on the three-second capture delay in Settings to open menus or position a hover state before measurement.
   - **Shadow DOM & Video Posters**: Traverses open Shadow DOM Web Components and extracts `<video poster="...">` or untainted video frames.
 - **Responsive Viewport Options**:
   - **Current Tab** (captures the live tab at its exact current width)
@@ -46,7 +48,7 @@ web2figma/
 - **Visual Fidelity Validation & Capture Preview**:
   - Thumbnail preview, page dimensions, element/text/image/SVG/unsupported/missing-asset counters.
   - **Capture Quality Report**: Honest fidelity score (0–100, never falsely claiming 100% when mismatches exist), editable vs hybrid-partial node counts, Auto Layout vs coordinate fallback counts, unsupported CSS breakdown, and approximate viewport pixel similarity comparison against the real browser screenshot.
-  - **Copy to Figma** and **Download .fig** use the same capture. **Download ZIP for Figmafy plugin** packages the design and assets. **JSON exports** contains Download JSON and Copy Design JSON.
+  - **Copy to Figma** and **Download .fig** use the same capture. **Plugin ZIP** packages the design and assets. **JSON exports** contains Download JSON and Copy Design JSON.
 - **Privacy & Minimum Permissions**:
   - Uses `activeTab`, `scripting`, `storage`, `downloads`, and `tabCapture`. The tab video stream is requested only for the motion and browser reference options. No audio is requested.
   - Optional `<all_urls>` host permission can be toggled in Settings solely to embed cross-origin CDN images blocked by page CORS.
@@ -123,14 +125,16 @@ npm run lint
 4. Click **Capture Website** (or **Pick Section on Page** and click any section).
 5. Review the **Capture Preview** (thumbnail, layer counts, asset counts, and warnings).
 6. Choose **Copy to Figma**, then focus an editable Figma Design canvas and press Ctrl+V or Cmd+V. To save a separate design, choose **Download .fig** and drag the saved file into [Figma Drafts in the file browser](https://help.figma.com/hc/en-us/articles/360041003114-Import-files-to-the-file-browser).
-7. For repeated imports, use **Download ZIP for Figmafy plugin**. Drop one or more ZIP files anywhere in the open Figmafy plugin, including while another file is importing. Each capture keeps the browser coordinates and adds a frame to the right with a 120 px gap. Click the file picker instead to review the capture and optionally apply Auto Layout.
+7. For repeated imports, use **Plugin ZIP**. Drop one or more ZIP files anywhere in the open Figmafy plugin, including while another file is importing. Each capture keeps the browser coordinates and adds a frame to the right with a 120 px gap. Click the file picker instead to review the capture and optionally apply Auto Layout.
 
 ### Recording and layout checks
 
-Choose **Current Tab** with **Full Page** or **Visible Viewport**. Keep the popup open until capture completes. Both visual options are optional and include visible tab content, so close sensitive overlays first.
+Choose **Current Tab** with **Full Page** or **Visible Viewport**. Keep the popup open until capture completes. Close sensitive overlays first. Motion recording and screenshots can include visible tab content.
 
-- **Record motion** samples the starting viewport for four seconds before the page scrolls or animations pause. The changing region is a looping GIF above the editable layers. Scroll to the desired animation before capture. If nothing moves, the capture includes a warning. The recording has no live scripts, triggers or sound.
-- **Browser reference** places a screenshot over the editable layers. Hide the **Browser reference** frame in Layers to edit and compare the design. The separate motion layer can also be hidden. Very long pages may have a partial reference. Check capture warnings.
+- **Settings ? Motion GIFs** defaults to **Auto**. Figmafy checks for animations and media before opening a stream. Choose **Off** to skip recording or **Always** to sample even if detection misses an effect. **Viewport** records the current screen for four seconds. **Full Page** starts there and can sample two more screens with running effects, video or canvas content. Each changing region becomes a separate looping GIF above the editable layers. Use **Play GIF** in Capture Preview to check the result.
+- Some completed CSS fade-ins can replay during recording. Scroll to the animation you care about before starting. Hover effects, scroll interactions and sound do not transfer to Figma. If nothing moves, check the capture warning.
+- **Advanced settings → Hide cookie & chat widgets** temporarily hides known widgets during capture. It leaves consent choices unchanged. Close other overlays before recording.
+- **Settings ? Add screenshot overlay to next capture** places a browser reference over the editable layers. Hide the **Browser reference** frame in Layers to edit and compare the design. The separate motion layer can also be hidden. Very long pages may have a partial reference. Check capture warnings.
 - The importer adds a prototype starting point for each top-level frame. Select the frame and use **Present** to see [animated GIF playback](https://help.figma.com/hc/en-us/articles/360041486873-Use-animated-GIFs-in-prototypes). Figma controls the play icon and playback availability.
 
 ---

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
@@ -8,11 +8,13 @@ import {
   Copy,
   Download,
   FileJson,
+  Play,
+  Square,
   RefreshCw,
   Sparkles,
 } from 'lucide-react';
 import { exportDesignToZip, uint8ArrayToBase64 } from '@web2figma/asset-manager';
-import type { PixelComparisonSummary, Web2FigmaDocument } from '@web2figma/shared-schema';
+import type { DesignNode, PixelComparisonSummary, Web2FigmaDocument } from '@web2figma/shared-schema';
 import { computeVisualPixelComparison, figmaThumbnail } from '../../capture/visualDiff.js';
 import type { ExtensionMessage } from '../../utils/messages.js';
 
@@ -35,6 +37,20 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
   );
   const [showWarnings, setShowWarnings] = useState(false);
   const [showQuality, setShowQuality] = useState(false);
+  const [playing, setPlaying] = useState<string | null>(null);
+  const clips = doc.root.children.filter(node => node.id.startsWith('browser-motion') && doc.assets[node.id]?.dataUri);
+  const families = useMemo(() => {
+    const names = new Set<string>();
+    function visit(node: DesignNode) {
+      if (node.type === 'TEXT') {
+        if (node.typography?.fontFamily) names.add(node.typography.fontFamily);
+        for (const run of node.textRuns ?? []) names.add(run.typography.fontFamily);
+      }
+      node.children.forEach(visit);
+    }
+    visit(doc.root);
+    return [...names].sort();
+  }, [doc.root]);
   const [pixelDiff, setPixelDiff] = useState<PixelComparisonSummary | null>(
     doc.qualityReport?.pixelComparison ?? null,
   );
@@ -250,6 +266,32 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
           </div>
         </div>
 
+        {clips.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              {clips.map((clip, i) => (
+                <button type="button" className="btn btn-secondary" key={clip.id}
+                  onClick={() => setPlaying(playing === clip.id ? null : clip.id)}>
+                  {playing === clip.id ? <><Square size={13} /> Stop</> : <><Play size={13} /> Play</>} GIF {i + 1}
+                </button>
+              ))}
+            </div>
+            {playing && <img key={playing} src={doc.assets[playing]?.dataUri} alt="Recorded motion"
+              style={{ display: 'block', maxWidth: '100%', maxHeight: 200, margin: '8px auto' }} />}
+            <p className="hint-text">In Figma, select the frame and use Present to play. Hide the Motion layers to edit underneath.</p>
+          </div>
+        )}
+
+        {families.length > 0 && (
+          <details style={{ marginTop: 10, fontSize: 12, overflowWrap: 'anywhere' }}>
+            <summary style={{ cursor: 'pointer' }}>Text fonts ({families.length})</summary>
+            <div style={{ marginTop: 6 }}>{families.join(', ')}</div>
+            <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>
+              To edit text in these fonts, make sure they are available in Figma.
+            </div>
+          </details>
+        )}
+
         {doc.qualityReport && (
           <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
             <button
@@ -376,33 +418,21 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
           type="button"
           className="btn btn-primary full-span"
           disabled={busyExport !== null}
-          onClick={handleDownloadZip}
-        >
-          <Archive size={15} />
-          {busyExport === 'zip' ? 'Packaging ZIP...' : 'Download ZIP for Figmafy plugin'}
-        </button>
-        <p className="hint-text full-span" style={{ margin: 0 }}>
-          Open Plugins &gt; Development &gt; Figmafy. Keep it open and drop ZIPs inside the plugin. Without Figmafy, a canvas drop may create a code layer.
-        </p>
-        {doc.assets['browser-motion'] ? (
-          <p className="hint-text full-span">Motion GIF ready. Use Present in Figma to play.</p>
-        ) : (
-          <p className="hint-text full-span">
-            {doc.warnings.find(w => w.message.startsWith('Motion skipped.'))?.message ??
-              'No motion recorded. Use Current Tab and enable Record motion to capture playback.'}
-          </p>
-        )}
-        {doc.assets['browser-tile-0'] && (
-          <p className="hint-text full-span">Hide &quot;Browser reference&quot; in Layers to see the editable design.</p>
-        )}
-        <button
-          type="button"
-          className="btn btn-secondary"
-          disabled={busyExport !== null}
           onClick={() => handleFigmaExport('paste')}
         >
           <Copy size={15} />
           {busyExport === 'paste' ? 'Copying...' : 'Copy to Figma'}
+        </button>
+        <p className="hint-text full-span" style={{ margin: 0 }}>
+          Paste into Figma Design with Ctrl+V or Cmd+V.
+        </p>
+        {doc.assets['browser-tile-0'] && (
+          <p className="hint-text full-span">Hide &quot;Browser reference&quot; in Layers to see the editable design.</p>
+        )}
+        <button type="button" className="btn btn-secondary" disabled={busyExport !== null}
+          onClick={handleDownloadZip} title="Import with the Figmafy plugin">
+          <Archive size={15} />
+          {busyExport === 'zip' ? 'Packaging...' : 'Plugin ZIP'}
         </button>
         <button
           type="button"
@@ -414,7 +444,7 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
           {busyExport === 'fig' ? 'Preparing...' : 'Download .fig'}
         </button>
         <p className="hint-text full-span" style={{ margin: 0 }}>
-          Use Ctrl+V or Cmd+V in an open design. A .fig file opens as a new design in Drafts.
+          Open ZIPs in the Figmafy plugin or drag .fig files into Drafts.
         </p>
         <button
           type="button"

@@ -330,6 +330,7 @@ function fitSvgFrameToNodeBox(
 
   svgFrame.name = node.name || 'Vector';
   svgFrame.opacity = Math.max(0, Math.min(1, node.opacity));
+  if (node.clipping) svgFrame.clipsContent = true;
   svgFrame.resize(targetW, targetH);
   applyEffects(svgFrame, node.effects, scale);
   applyBlendMode(svgFrame, node.blendMode);
@@ -493,7 +494,15 @@ function positionChildInsideParent(
   scale: number,
 ): void {
   let targetX = childSchema.x * scale;
-  const targetY = childSchema.y * scale;
+  let targetY = childSchema.y * scale;
+  // CSS clip shapes rotate around the viewport center. Figma x/y refer
+  // to the transformed local origin, just as in the native clipboard.
+  if (childSchema.type === 'VECTOR' && childSchema.clipping && childSchema.rotation) {
+    const angle = childSchema.rotation * Math.PI / 180;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    targetX += ((1 - c) * childSchema.width + s * childSchema.height) * scale / 2;
+    targetY += ((1 - c) * childSchema.height - s * childSchema.width) * scale / 2;
+  }
 
   // When a single-line TEXT node auto-sized via WIDTH_AND_HEIGHT, preserve its horizontal alignment
   // (center or right) relative to its original browser box width!

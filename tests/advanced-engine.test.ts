@@ -1,5 +1,8 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureVisibleSurfaces } from '../apps/chrome-extension/src/capture/captureEmbeds.js';
+import { collectImages } from '../apps/chrome-extension/src/export/figmaImages.js';
+import { figmaLayers } from '../apps/chrome-extension/src/export/figmaLayers.js';
 import {
   extractTransformRotation,
   mapBlendMode,
@@ -173,6 +176,119 @@ beforeEach(() => {
 });
 
 describe('Advanced v1.1.0 Web2Figma Engine Upgrades', () => {
+  it('crops only the exposed canvas from a 2x compositor frame and rejects a moving target', async () => {
+    const el = document.body.appendChild(document.createElement('canvas'));
+    assignRect(el, 130, 80, 440, 167);
+    const bitmap = { width: 2880, height: 1800, close: vi.fn() };
+    const drawImage = vi.fn(), save = vi.fn();
+    const sendMessage = vi.fn(async () => ({ frame: 'data:image/png;base64,AQIDBA==' }));
+    vi.stubGlobal('chrome', { runtime: { sendMessage } });
+    vi.stubGlobal('createImageBitmap', async () => bitmap);
+    const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
+      .mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    const original = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => el });
+    try {
+      await captureVisibleSurfaces([el], save);
+      expect(drawImage).toHaveBeenCalledWith(bitmap, 260, 160, 880, 334, 0, 0, 880, 334);
+      expect(save).toHaveBeenCalledWith(el, expect.objectContaining({ width: 880, height: 334 }));
+      sendMessage.mockImplementationOnce(async () => {
+        assignRect(el, 130, 100, 440, 167);
+        return { frame: 'data:image/png;base64,AQIDBA==' };
+      });
+      await captureVisibleSurfaces([el], save);
+      expect(save).toHaveBeenCalledTimes(1);
+      expect(bitmap.close).toHaveBeenCalledTimes(2);
+    } finally {
+      if (original) Object.defineProperty(document, 'elementFromPoint', original);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+      context.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clips rotated CSS end caps and centers a padded flex label on native paste', async () => {
+    document.body.innerHTML = `
+      <div id="cap" style="background-color:black;rotate:180deg;clip-path:circle(100% at 0% 0%)"></div>
+      <div id="pill" style="display:flex;justify-content:center;align-items:center">
+        <span style="display:block;padding:14px 24px;line-height:13px;font-size:13px;text-align:center;white-space:nowrap">Hotel</span>
+      </div>`;
+    assignRect(document.getElementById('cap')!, 176, 120, 123, 67);
+    assignRect(document.getElementById('pill')!, 0, 200, 144, 41);
+    assignRect(document.querySelector('span')!, 0, 200, 144, 41);
+    const design = await executeWebsiteCapture({
+      options: { ...DEFAULT_CAPTURE_OPTIONS, generateAutoLayoutHints: true, scrollStepDelayMs: 1 },
+      machine: new CaptureStateMachine(),
+    });
+    const cap = findNode(design.root, n => n.metadata?.sourceId === 'cap');
+    expect(cap).toMatchObject({ type: 'VECTOR', rotation: 180, clipping: true });
+    const label = findNode(design.root, n => n.text === 'Hotel');
+    expect(label).toMatchObject({ height: 41, typography: { textAlignVertical: 'CENTER' } });
+    const images = await collectImages(design, true);
+    const layers = figmaLayers(design.root, images.refs, images.blobs, images.vectors);
+    const frame = layers.find(n => n.name === cap!.name);
+    expect(frame).toMatchObject({ type: 'FRAME', frameMaskDisabled: false, size: { x: 123, y: 67 },
+      transform: { m00: -1, m11: -1, m02: 299, m12: 187 } });
+    expect(layers.find(n => n.type === 'TEXT' && n.name === label!.name))
+      .toMatchObject({ textAlignVertical: 'CENTER', textAlignHorizontal: 'CENTER' });
+    const { createdNodes } = installAdvancedMockFigma();
+    await new FigmaDesignImporter().importDocument(design, {}, {}, DEFAULT_FIGMA_IMPORT_OPTIONS, () => {});
+    expect(createdNodes.find(n => n.name === cap!.name))
+      .toMatchObject({ clipsContent: true, rotation: -180, x: 299, y: 187 });
+  });
+
+  it('keeps only painted FAQ answers and scales text with its ancestors', async () => {
+    document.body.innerHTML = `
+      <details open><summary>First</summary><p>Visible answer</p></details>
+      <details><summary>Second</summary><p>Hidden answer</p></details>
+      <div style="height:0;overflow:hidden">Collapsed text</div>
+      <div style="transform:matrix(0.67,0,0,0.67,0,0)">
+        <span style="font-size:72px;line-height:57.6px;letter-spacing:1px">100%</span>
+      </div>`;
+    for (const el of document.body.querySelectorAll('*')) {
+      assignRect(el, 0, 0, 360, el.textContent === 'Collapsed text' ? 0 : 50);
+    }
+    const design = await executeWebsiteCapture({
+      options: { ...DEFAULT_CAPTURE_OPTIONS, scrollStepDelayMs: 1 },
+      machine: new CaptureStateMachine(),
+    });
+    const text = (value: string) => findNode(design.root, n => n.text === value);
+    expect(text('Visible answer')).toBeDefined();
+    expect(text('Second')).toBeDefined();
+    expect(text('Hidden answer')).toBeUndefined();
+    expect(text('Collapsed text')).toBeUndefined();
+    expect(text('100%')?.typography).toMatchObject({ fontSize: 48.24, letterSpacingPx: 0.67 });
+    expect(text('100%')?.typography?.lineHeightPx).toBeCloseTo(38.59, 2);
+  });
+
+  it('keeps the grid navigation above its background, restores widgets and joins animated letters', async () => {
+    document.body.innerHTML = `
+      <header id="hdr" style="position:sticky;top:0">
+        <div style="display:grid">
+          <a style="z-index:2">Logo</a><nav style="z-index:2">Store</nav>
+        </div>
+        <div id="back" style="position:absolute;z-index:1;background-color:white"></div>
+      </header>
+      <p id="reveal"><span aria-hidden="true"><span>H</span><span>i</span> <span>A</span><span>B</span></span>!</p>
+      <div id="onetrust-consent-sdk">Cookie settings</div>`;
+    for (const element of document.body.querySelectorAll('*')) {
+      assignRect(element, 0, 0, 540, 60);
+      if (element.tagName === 'SPAN') (element as HTMLElement).style.display = 'inline';
+    }
+    const design = await executeWebsiteCapture({
+      options: { ...DEFAULT_CAPTURE_OPTIONS, hideWidgets: true, scrollStepDelayMs: 1 },
+      machine: new CaptureStateMachine(),
+    });
+    const header = findNode(design.root, n => n.metadata?.sourceId === 'hdr');
+    expect(header?.children[0]?.metadata?.sourceId).toBe('back');
+    expect(findNode(header!.children[1]!, n => n.text === 'Store')).toBeDefined();
+    const text = findNode(design.root, n => n.metadata?.sourceId === 'reveal');
+    expect(text?.text).toBe('Hi AB!');
+    expect(text?.textRuns?.map(r => r.start)).toEqual([0, 1, 3, 4, 5]);
+    expect(findNode(design.root, n => n.text === 'Cookie settings')).toBeUndefined();
+    expect(getComputedStyle(document.getElementById('onetrust-consent-sdk')!).display).toBe('block');
+  });
+
   it('maintains 100% backwards compatibility with v1.0.0 Web2Figma JSON documents', () => {
     const legacyV100 = {
       schemaVersion: '1.0.0',

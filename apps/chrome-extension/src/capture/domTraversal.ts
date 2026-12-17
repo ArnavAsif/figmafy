@@ -44,6 +44,20 @@ function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+function textScale(style: CSSStyleDeclaration) {
+  let scale = 1;
+  if (style.transform?.startsWith('matrix(')) {
+    const [a, b, c, d] = style.transform.slice(7, -1).split(',').map(Number);
+    const sx = Math.hypot(a!, b!), sy = Math.hypot(c!, d!);
+    if (Math.abs(sx - sy) < 0.001) scale = sy;
+  }
+  if (style.scale && style.scale !== 'none') {
+    const [x, y = x] = style.scale.split(/\s+/).map(Number);
+    if (x === y) scale *= Math.abs(x!);
+  }
+  return scale > 0 && Number.isFinite(scale) ? scale : 1;
+}
+
 function getDirectTextNodes(el: Element): Text[] {
   const textNodes: Text[] = [];
   for (const child of Array.from(el.childNodes)) {
@@ -59,11 +73,15 @@ function getDirectTextNodes(el: Element): Text[] {
 
 // Locate soft wraps without changing the source string or measuring every glyph.
 // One rect per line excludes bidi fragments and more complex shaping cases.
-function measureLines(text: Text, rects: DOMRect[]) {
+function measureLines(text: Text, rects: DOMRect[], origin?: number) {
   if (!rects.length || rects.length > 64 || text.length > 8192 ||
       rects.some((r, i) => i && r.top <= rects[i - 1]!.top + 2)) return undefined;
   const range = document.createRange();
-  const lines = [{ start: 0, width: Number(rects[0]!.width.toFixed(2)) }];
+  const line = (start: number, rect: DOMRect) => ({
+    start, width: Number(rect.width.toFixed(2)),
+    ...(origin !== undefined && { x: Number((rect.left - origin).toFixed(2)) }),
+  });
+  const lines = [line(0, rects[0]!)];
   let offset = 0;
   for (const rect of rects.slice(1)) {
     let lo = offset + 1;
@@ -79,7 +97,7 @@ function measureLines(text: Text, rects: DOMRect[]) {
     offset = lo;
     const start = text.data.slice(0, lo).trimStart().replace(/\s+/g, ' ').length;
     if (start <= lines[lines.length - 1]!.start) return undefined;
-    lines.push({ start, width: Number(rect.width.toFixed(2)) });
+    lines.push(line(start, rect));
   }
   return lines;
 }
@@ -88,10 +106,15 @@ function measureTextNodeMetrics(
   textNode: Text,
   parentRect: DOMRect,
   style: CSSStyleDeclaration,
+  scale = 1,
 ): { rect: DOMRect; lines?: ReturnType<typeof measureLines>; lineCount?: number; firstLineIndentPx?: number; isMeasuredFromRange: boolean } | null {
   try {
     const range = document.createRange();
-    range.selectNodeContents(textNode);
+    // The exported string is trimmed. Exclude separator spaces from the
+    // range too, so a preceding bold span retains its gap.
+    const value = textNode.data;
+    range.setStart(textNode, value.length - value.trimStart().length);
+    range.setEnd(textNode, value.trimEnd().length);
     const rect = range.getBoundingClientRect();
     let lineCount: number | undefined;
     let lines: ReturnType<typeof measureLines>;
@@ -109,7 +132,9 @@ function measureTextNodeMetrics(
           }
         }
         lineCount = Math.max(1, lineTops.length);
-        if (lineCount === clientRects.length) lines = measureLines(textNode, clientRects);
+        if (lineCount === clientRects.length) {
+          lines = measureLines(textNode, clientRects, style.display === 'inline' ? rect.left : undefined);
+        }
 
         // CRITICAL FIX (Mixed-inline multi-line text overlap):
         // When a wrapped #text node starts mid-line right after an inline <span> (e.g. gradient span in <h1>),
@@ -126,10 +151,11 @@ function measureTextNodeMetrics(
     if (rect.width >= 0.5 && rect.height >= 0.5) {
       // A Range measures glyphs, whereas a Figma text box starts at the line box.
       // Center the browser glyphs within their CSS line height (including negative leading).
-      const lineHeight = parseFloat(style.lineHeight);
-      if (lineCount === 1 && lineHeight > 0 && style.lineHeight.endsWith('px')) {
-        const lineBox = new DOMRect(rect.left, rect.top + (rect.height - lineHeight) / 2,
-          rect.width, lineHeight);
+      const lineHeight = parseFloat(style.lineHeight) * scale;
+      if (lineCount && lineHeight > 0 && style.lineHeight.endsWith('px')) {
+        const height = lineHeight * lineCount;
+        const lineBox = new DOMRect(rect.left, rect.top + (rect.height - height) / 2,
+          rect.width, height);
         return { rect: lineBox, lines, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
       }
       return { rect, lines, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
@@ -331,6 +357,7 @@ export async function traverseDomTree(
   machine: CaptureStateMachine,
   warnings: CaptureWarning[],
   unfilteredCache?: Map<string, Uint8Array>,
+  canvasFrames?: ReadonlyMap<HTMLCanvasElement, HTMLCanvasElement>,
 ): Promise<TraversalResult> {
   const startMs = performance.now();
   const styleCache = new ComputedStyleCache();
@@ -350,7 +377,7 @@ export async function traverseDomTree(
   let truncated = false;
   let maxDepthWarned = false;
 
-  const walk = async (el: Element, depth: number, isRoot: boolean): Promise<RawElementNode | null> => {
+  const walk = async (el: Element, depth: number, isRoot: boolean, parentScale = 1): Promise<RawElementNode | null> => {
     machine.throwIfCancelled();
 
     if (!isRoot && nodeCounter >= options.maxNodes) {
@@ -390,7 +417,7 @@ export async function traverseDomTree(
       if (!hasPicBg && picStyle.display !== 'none') {
         const innerImg = el.querySelector('img');
         if (innerImg) {
-          return walk(innerImg, depth, false);
+          return walk(innerImg, depth, false, parentScale);
         }
       }
     }
@@ -461,6 +488,15 @@ export async function traverseDomTree(
 
     const geometry = extractGeometry(rect, style, scrollX, scrollY, el);
     const typography = extractTypography(style, detectedFonts);
+    // DOMRect includes ancestor transforms, computed font metrics do not.
+    const scale = parentScale * textScale(style);
+    if (scale > 0 && Number.isFinite(scale) && Math.abs(scale - 1) > 0.001) {
+      typography.fontSize *= scale;
+      for (const key of ['letterSpacing', 'wordSpacing', 'lineHeight', 'textIndent'] as const) {
+        const value = typography[key];
+        if (value?.endsWith('px')) typography[key] = parseFloat(value) * scale + 'px';
+      }
+    }
     const visual = extractVisualStyles(style, rect);
     const layout = extractLayoutStyles(style, el.tagName);
 
@@ -480,7 +516,8 @@ export async function traverseDomTree(
       );
       imageNodes += 1;
     } else if (tag === 'canvas' && options.includeImages) {
-      media = extractCanvasElement(el as HTMLCanvasElement, registry);
+      const canvas = el as HTMLCanvasElement;
+      media = extractCanvasElement(canvasFrames?.get(canvas) ?? canvas, registry);
       if (media) imageNodes += 1;
     } else if (tag === 'video' && options.includeImages && options.captureVideoPosters !== false) {
       media = extractVideoPosterElement(el as HTMLVideoElement, style, registry);
@@ -560,7 +597,11 @@ export async function traverseDomTree(
       const openShadowRoot =
         options.includeShadowDom !== false && el.shadowRoot ? el.shadowRoot : null;
       // Traverse the composed tree once. Unstyled slots have no box of their own.
-      const childNodesList = el instanceof HTMLSlotElement
+      // Closed details can return full-sized DOMRects for unpainted children.
+      // Only the first direct summary is rendered in that state.
+      const childNodesList = el.matches('details:not([open])')
+        ? Array.from(el.children).filter(child => child.localName === 'summary').slice(0, 1)
+        : el instanceof HTMLSlotElement
         ? el.assignedNodes({ flatten: true })
         : Array.from((openShadowRoot ?? el).childNodes).flatMap((child): Node[] =>
             child instanceof HTMLSlotElement && styleCache.get(child).display === 'contents'
@@ -580,7 +621,11 @@ export async function traverseDomTree(
             directText = sanitizeText(combined);
             textNodes += 1;
             // Measure actual browser line count, inline text width, and exact glyph box offset inside element
-            const firstMeasured = measureTextNodeMetrics(directTextNodes[0]!, rect, style);
+            const firstMeasured = measureTextNodeMetrics(directTextNodes[0]!, rect, style, scale);
+            if (directTextNodes.length === 1 && style.display === 'inline' && firstMeasured?.isMeasuredFromRange &&
+                !Object.values(geometry.padding).some(Boolean)) {
+              Object.assign(geometry, extractGeometry(firstMeasured.rect, style, scrollX, scrollY));
+            }
             if (directTextNodes.length === 1 && firstMeasured?.lineCount !== undefined) {
               typography.measuredLineCount = firstMeasured.lineCount;
               typography.measuredLines = firstMeasured.lines;
@@ -601,14 +646,24 @@ export async function traverseDomTree(
       } else {
         // Mixed content: walk childNodes in exact DOM order so text nodes & element children stay ordered
         let textIdx = 0;
+        let trailingSpace = false;
         for (const childNode of childNodesList) {
+          if (childNode.nodeType !== Node.TEXT_NODE && childNode.nodeType !== Node.ELEMENT_NODE) continue;
+          const inline = childNode.nodeType === Node.TEXT_NODE ||
+            (childNode instanceof Element && childNode.matches('span, strong, b, em, i, u, s, del, ins, a, code, small, mark, sub, sup, time, q'));
+          const value = inline ? childNode.textContent ?? '' : '';
+          const spaceBefore = trailingSpace || /^\s/.test(value);
+          trailingSpace = /\s$/.test(value);
           if (childNode.nodeType === Node.ELEMENT_NODE) {
-            const childRaw = await walk(childNode as Element, depth + 1, false);
-            if (childRaw) children.push(childRaw);
+            const childRaw = await walk(childNode as Element, depth + 1, false, scale);
+            if (childRaw) {
+              if (inline) childRaw.spaceBefore = spaceBefore;
+              children.push(childRaw);
+            }
           } else if (childNode.nodeType === Node.TEXT_NODE) {
             const rawStr = (childNode.textContent ?? '').replace(/\s+/g, ' ').trim();
             if (!rawStr) continue;
-            const measured = measureTextNodeMetrics(childNode as Text, rect, style);
+            const measured = measureTextNodeMetrics(childNode as Text, rect, style, scale);
             if (!measured) continue;
             textIdx += 1;
             textNodes += 1;
@@ -631,6 +686,7 @@ export async function traverseDomTree(
               tag: '#text',
               classNames: [],
               isTextLeaf: true,
+              spaceBefore,
               text: sanitizeText(rawStr),
               // CRITICAL FIX: Synthetic #text nodes have ZERO CSS padding/margin of their own — their
               // Range rect is ALREADY positioned inside the parent's padding! Never inherit parent padding!

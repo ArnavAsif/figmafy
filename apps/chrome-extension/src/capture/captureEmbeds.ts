@@ -2,7 +2,9 @@ import { parseDataUri, type AssetRegistry } from '@web2figma/asset-manager';
 import type { RawElementNode } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
 
-function exposed(frame: HTMLIFrameElement, rect: DOMRect) {
+type Surface = HTMLIFrameElement | HTMLCanvasElement;
+
+function exposed(frame: Surface, rect: DOMRect) {
   if (!frame.isConnected || rect.top < 0 || rect.bottom > window.innerHeight ||
       rect.left < -rect.width * 0.02 || rect.right > window.innerWidth + rect.width * 0.02) return false;
   // Background videos often disable hit testing. Override only during this
@@ -19,6 +21,43 @@ function exposed(frame: HTMLIFrameElement, rect: DOMRect) {
     return true;
   } finally {
     frame.style.setProperty('pointer-events', old, priority);
+  }
+}
+
+// Read one compositor frame for a row of surfaces. Never save the surrounding
+// page or pixels from another tab, a moving element or an overlapping widget.
+export async function captureVisibleSurfaces<T extends Surface>(elements: T[],
+  save: (element: T, canvas: HTMLCanvasElement) => void) {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+  const visible = elements.map(element => ({ element, rect: element.getBoundingClientRect() }))
+    .filter(({ element, rect }) => rect.width > 0 && rect.height > 0 && exposed(element, rect));
+  if (!visible.length) return;
+  const { innerWidth, innerHeight } = window;
+  const result = await chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_FRAME' });
+  if (!result?.frame || innerWidth !== window.innerWidth || innerHeight !== window.innerHeight) return;
+  const data = parseDataUri(result.frame);
+  if (!data) return;
+  const bitmap = await createImageBitmap(new Blob([data.bytes.slice()], { type: 'image/png' }));
+  try {
+    const sx = bitmap.width / innerWidth;
+    const sy = bitmap.height / innerHeight;
+    if (Math.abs(sx / sy - 1) > 0.05) return;
+    for (const { element, rect } of visible) {
+      const now = element.getBoundingClientRect();
+      if (!exposed(element, now) || Math.abs(now.left - rect.left) > 1 ||
+          Math.abs(now.top - rect.top) > 1 || now.width !== rect.width || now.height !== rect.height) continue;
+      const canvas = document.createElement('canvas');
+      const scale = Math.min(1, 4096 / Math.max(rect.width * sx, rect.height * sy));
+      canvas.width = Math.max(1, Math.round(rect.width * sx * scale));
+      canvas.height = Math.max(1, Math.round(rect.height * sy * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+      ctx.drawImage(bitmap, rect.left * sx, rect.top * sy, rect.width * sx, rect.height * sy,
+        0, 0, canvas.width, canvas.height);
+      save(element, canvas);
+    }
+  } finally {
+    bitmap.close();
   }
 }
 
@@ -65,32 +104,14 @@ export async function captureEmbeds(embeds: Map<HTMLIFrameElement, RawElementNod
         await new Promise(resolve => setTimeout(resolve, 550));
         machine.throwIfCancelled();
         const rect = frame.getBoundingClientRect();
-        if (Math.abs(rect.width - width) > 1 || Math.abs(rect.height - height) > 1 || !exposed(frame, rect)) continue;
-        const result = await chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_FRAME' });
-        const now = frame.getBoundingClientRect();
-        if (!result?.frame || !exposed(frame, now) || Math.abs(now.left - rect.left) > 1 ||
-            Math.abs(now.top - rect.top) > 1 || now.width !== rect.width || now.height !== rect.height) continue;
-        const data = parseDataUri(result.frame);
-        if (!data) continue;
-        const bitmap = await createImageBitmap(new Blob([data.bytes.slice()], { type: 'image/png' }));
-        try {
-          const sx = bitmap.width / window.innerWidth;
-          const sy = bitmap.height / window.innerHeight;
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.min(4096, Math.round(rect.width * sx));
-          canvas.height = Math.min(4096, Math.round(rect.height * sy));
-          const ctx = canvas.getContext('2d');
-          if (!ctx) continue;
-          ctx.drawImage(bitmap, rect.left * sx, rect.top * sy, rect.width * sx, rect.height * sy,
-            0, 0, canvas.width, canvas.height);
+        if (Math.abs(rect.width - width) > 1 || Math.abs(rect.height - height) > 1) continue;
+        await captureVisibleSurfaces([frame], (_, canvas) => {
           const asset = registry.registerImageUrl(canvas.toDataURL('image/png'), 'image',
             { width: canvas.width, height: canvas.height });
-          if (asset.status !== 'embedded') continue;
+          if (asset.status !== 'embedded') return;
           node.media = { kind: 'canvas', assetId: asset.id, alt: frame.title || 'Embedded content' };
           captured++;
-        } finally {
-          bitmap.close();
-        }
+        });
       } catch {
         machine.throwIfCancelled();
         // Leave this frame counted as unsupported when tab capture is unavailable.

@@ -302,6 +302,20 @@ function convertRawNode(
     const typography = options.extractTypography
       ? mapTypography(raw.typography, { text: textContent, boxHeight: textH })
       : undefined;
+    // In a flex row the text layer keeps its full padded slot. Center the
+    // single line inside it, without changing the spacing of adjacent items.
+    const { top, bottom } = raw.geometry.padding;
+    if (parentHasAutoLayout && !isSyntheticText && top > 0 && Math.abs(top - bottom) < 0.5 &&
+        typography && (typography.isSingleLine || typography.expectedLineCount === 1 ||
+          (typography.whiteSpace === 'nowrap' && !textContent.includes('\n')))) {
+      typography.textAlignVertical = 'CENTER';
+    }
+    // A scaled, non-wrapping label can intentionally paint beyond its CSS
+    // block. Preserve the text range when the browser allows that overflow.
+    const measuredWidth = typography?.measuredLines?.[0]?.width;
+    const expandLabel = !parentHasAutoLayout && typography?.whiteSpace === 'nowrap' &&
+      typography.textAlignHorizontal === 'LEFT' && typography.measuredLines?.length === 1 &&
+      raw.visual.overflowX === 'visible' && measuredWidth && measuredWidth > textW;
     const textEffects = [
       ...styles.effects,
       ...(options.includeBordersAndShadows
@@ -421,7 +435,7 @@ function convertRawNode(
       name,
       x: textX,
       y: textY,
-      width: textW,
+      width: expandLabel ? measuredWidth : textW,
       height: textH,
       ...(styles.rotation !== 0 ? { rotation: styles.rotation } : {}),
       ...(styles.blendMode !== 'PASS_THROUGH' ? { blendMode: styles.blendMode } : {}),
@@ -741,7 +755,9 @@ function convertRawNode(
         effects: styles.effects,
         opacity: styles.opacity,
         cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
-        clipping: false,
+        // A clip-path intersects the element's painted box. Its circle or
+        // polygon can extend well beyond the original SVG viewport.
+        clipping: true,
         layoutMode: 'NONE',
         primaryAxisSizingMode: 'FIXED',
         counterAxisSizingMode: 'FIXED',
@@ -859,7 +875,7 @@ function convertRawNode(
 
   // Apply CSS stacking/z-index paint order for non-Auto-Layout containers
   if (!childAutoLayout) {
-    orderedRawChildren = sortByVisualStackingOrder(orderedRawChildren);
+    orderedRawChildren = sortByVisualStackingOrder(orderedRawChildren, raw.layout.display);
   }
 
   const convertedChildren: DesignNode[] = icon ? [icon] : [];
@@ -911,8 +927,11 @@ function convertRawNode(
     if (typography && isButton) {
       // HTML <button> centers text vertically by default
       typography.textAlignVertical = typography.textAlignVertical ?? 'CENTER';
-      if (raw.typography.textAlign === 'left' || !raw.typography.textAlign) {
-        // Keep explicit left if set; HTML buttons default to centered text in browsers
+      // Native submit inputs expose a value rather than a measurable text
+      // node. Their control height must not become a second line of text.
+      if (tagLower === 'input' && !cleanLabel.includes('\n')) {
+        typography.isSingleLine = true;
+        typography.expectedLineCount = 1;
       }
     }
 

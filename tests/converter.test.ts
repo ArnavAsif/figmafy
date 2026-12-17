@@ -173,7 +173,7 @@ describe('converter CSS-to-Figma engine', () => {
       whiteSpace: 'normal',
       wordBreak: 'normal',
     });
-    expect(mapped.fontFamily).toBe('Inter');
+    expect(mapped.fontFamily).toBe('Segoe UI');
     expect(mapped.fontWeight).toBe(700);
     expect(mapped.fontStyle).toBe('ITALIC');
     expect(mapped.lineHeightPx).toBe(32);
@@ -181,6 +181,15 @@ describe('converter CSS-to-Figma engine', () => {
     expect(mapped.textAlignHorizontal).toBe('CENTER');
     expect(mapped.textTransform).toBe('UPPER');
     expect(mapped.textDecoration).toBe('UNDERLINE');
+  });
+
+  it('keeps commas inside quoted font names and preserves CSS fallback order', () => {
+    const mapped = mapTypography({
+      ...makeRawNode().typography,
+      fontFamily: '"Site, Sans", "Brand Text", Arial, sans-serif',
+    });
+    expect(mapped.fontFamily).toBe('Site, Sans');
+    expect(mapped.fontFallbacks).toEqual(['Brand Text', 'Arial', 'sans-serif']);
   });
 
   it('maps clean Flexbox rows to HORIZONTAL Auto Layout and protects overlapping children', () => {

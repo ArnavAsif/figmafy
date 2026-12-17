@@ -38,7 +38,7 @@ export function isElementHidden(
   if (isIgnoredTag(el.tagName)) return true;
   if (isExtensionUiElement(el)) return true;
 
-  if (style.display === 'none') return true;
+  if (style.display === 'none' || style.contentVisibility === 'hidden') return true;
   if (style.display === 'contents') return false;
   if (style.visibility === 'hidden' || style.visibility === 'collapse') return true;
 
@@ -93,8 +93,8 @@ export function isElementHidden(
   const clipsX = ox === 'hidden' || ox === 'clip';
   const clipsY = oy === 'hidden' || oy === 'clip';
   if (
-    (rect.width <= 2 && (tagLower === 'form' || isFormControl || (clipsX && el.children.length > 0))) ||
-    (rect.height <= 2 && (isFormControl || (clipsY && el.children.length > 0)))
+    (rect.width <= 2 && (tagLower === 'form' || isFormControl || (clipsX && Boolean(el.childNodes.length)))) ||
+    (rect.height <= 2 && (isFormControl || (clipsY && Boolean(el.childNodes.length))))
   ) {
     return true;
   }

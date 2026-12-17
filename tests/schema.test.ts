@@ -90,7 +90,7 @@ describe('shared-schema validation & sanitization', () => {
         api?: string;
       };
 
-    expect(APP_VERSION).toBe('1.8.7');
+    expect(APP_VERSION).toBe('1.8.11');
     expect(readJson('package.json').version).toBe(APP_VERSION);
     expect(readJson('packages/shared-schema/package.json').version).toBe(APP_VERSION);
     expect(readJson('packages/asset-manager/package.json').version).toBe(APP_VERSION);

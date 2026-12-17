@@ -139,6 +139,7 @@ export function tryConsolidateRichText(
 
   let fullText = '';
   const runs: TextStyleRange[] = [];
+  let pendingSpace = false;
 
     const collect = (
       node: RawElementNode,
@@ -152,21 +153,25 @@ export function tryConsolidateRichText(
 
       if (childTag === 'br') {
         fullText += '\n';
+        pendingSpace = false;
         return;
       }
 
+      pendingSpace ||= node.spaceBefore === true;
       if (node.children.length === 0 && node.text) {
         const piece = sanitizeText(node.text);
         if (!piece) return;
 
-        // Insert space between adjacent inline runs when needed
+        // Letter-by-letter reveals split a word across adjacent spans. Use
+        // the DOM separator, retaining the heuristic for older raw captures.
         if (
           fullText.length > 0 &&
           !/[\s(\n]$/.test(fullText) &&
-          !/^[\s.,!?;:)\]]/.test(piece)
+          (pendingSpace || (node.spaceBefore === undefined && !/^[\s.,!?;:)\]]/.test(piece)))
         ) {
           fullText += ' ';
         }
+        pendingSpace = false;
 
         const start = fullText.length;
         fullText += piece;

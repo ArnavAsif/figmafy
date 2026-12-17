@@ -1,3 +1,4 @@
+import { splitFontFamilies } from '@web2figma/converter';
 import type {
   BoxSides,
   RawBorderRadius,
@@ -89,10 +90,21 @@ export function extractGeometry(
   const pos = style.position || 'static';
   const zIndex = style.zIndex || 'auto';
   const opacityVal = parseFloat(style.opacity);
+  // The individual CSS rotate property is absent from computed transform.
+  // Leaf geometry already includes translation in its screen rectangle.
+  let transform = style.transform || 'none';
+  const rotation = /^(?:z\s+)?(-?[\d.]+)deg$/.exec(style.rotate ?? '');
+  if (rotation && !el?.childElementCount) {
+    const angle = Number(rotation[1]);
+    if (transform === 'none') transform = `rotate(${angle}deg)`;
+    else if (typeof DOMMatrix !== 'undefined' && transform.startsWith('matrix(')) {
+      transform = new DOMMatrix().rotate(angle).multiply(new DOMMatrix(transform)).toString();
+    }
+  }
   const isStackingContext =
     (pos !== 'static' && zIndex !== 'auto') ||
     (Number.isFinite(opacityVal) && opacityVal < 0.999) ||
-    (Boolean(style.transform) && style.transform !== 'none') ||
+    transform !== 'none' || (Boolean(style.rotate) && style.rotate !== 'none') ||
     (Boolean(style.filter) && style.filter !== 'none') ||
     (Boolean(style.mixBlendMode) && style.mixBlendMode !== 'normal') ||
     style.isolation === 'isolate';
@@ -120,7 +132,7 @@ export function extractGeometry(
     position: pos,
     zIndex,
     isStackingContext,
-    transform: style.transform || 'none',
+    transform,
     ...(style.transformOrigin ? { transformOrigin: style.transformOrigin } : {}),
     ...(el && 'offsetWidth' in el && typeof (el as HTMLElement).offsetWidth === 'number'
       ? {
@@ -147,10 +159,7 @@ export function extractTypography(
   const fontSize = px(style.fontSize) || 16;
   const fontWeight = style.fontWeight || '400';
 
-  const primaryFont = fontFamily
-    .split(',')[0]
-    ?.trim()
-    .replace(/^['"]+|['"]+$/g, '');
+  const primaryFont = splitFontFamilies(fontFamily)[0];
 
   let fontLoaded: boolean | undefined;
   if (primaryFont) {

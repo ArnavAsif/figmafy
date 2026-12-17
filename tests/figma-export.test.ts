@@ -1,4 +1,8 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { captureWebFonts } from '../apps/chrome-extension/src/capture/webFonts.js';
+import { FontResolver } from '../apps/figma-plugin/src/assets/fontResolver.js';
 import { describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 import { decodeVectorNetworkBlob } from '@open-pencil/fig/node-change';
@@ -38,6 +42,111 @@ function capture() {
 }
 
 describe('plugin-free Figma exports', () => {
+  it('uses the first available local family per run even when fonts.check accepts a missing name', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    label.text = 'Hi there';
+    const base = label.typography!;
+    const run = label.textRuns![0]!.typography;
+    base.fontFamily = 'Missing';
+    base.fontFallbacks = ['Courier New', 'Arial', 'sans-serif'];
+    run.fontFamily = 'Loaded';
+    run.fontFallbacks = ['Arial', 'sans-serif'];
+    const canvas = {
+      font: '',
+      measureText() {
+        if (this.font.includes('"Loaded"') || this.font.includes('"Arial"')) return { width: 27 };
+        if (this.font.includes('"Courier New"')) return { width: 30 };
+        return { width: this.font.endsWith('monospace') ? 30 : 25 };
+      },
+    };
+    vi.stubGlobal('CSSFontFaceRule', class {});
+    vi.stubGlobal('document', {
+      styleSheets: [],
+      fonts: Object.assign(new Set([{ family: 'Loaded', status: 'loaded' }]), {
+        check: (font: string) => !font.includes('"Loaded"'),
+      }),
+      createElement: () => ({ getContext: () => canvas }),
+    });
+    vi.stubGlobal('performance', { getEntriesByType: () => [] });
+    try {
+      await captureWebFonts(doc, new AbortController().signal);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(base.fontFamily).toBe('Courier New');
+    expect(base.fontFallbacks).toEqual(['Missing', 'Arial', 'sans-serif']);
+    expect(run.fontFamily).toBe('Loaded');
+    expect(doc.metadata.fontsDetected).toEqual(['Courier New', 'Loaded']);
+  });
+
+  it('resolves CSS aliases from a loaded WOFF2 and carries its glyphs through both exports', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    label.text = 'Hi';
+    label.textRuns = [];
+    label.typography!.fontFamily = 'SiteAlias';
+    label.typography!.fontWeight = 600;
+    const url = 'https://assets.example.com/fonts/loaded.woff2';
+    class Rule {
+      style = { fontFamily: '"SiteAlias"', fontWeight: '600', fontStyle: 'normal',
+        getPropertyValue: () => 'url("../fonts/loaded.woff2"), url("../fonts/unused.woff")' };
+    }
+    const bytes = readFileSync(createRequire(import.meta.url).resolve('@fontsource/inter/files/inter-latin-600-normal.woff2'));
+    const fetchFont = vi.fn(async () => new Response(bytes));
+    vi.stubGlobal('CSSFontFaceRule', Rule);
+    vi.stubGlobal('document', { styleSheets: [{ href: 'https://assets.example.com/css/site.css', cssRules: [new Rule()] }] });
+    vi.stubGlobal('performance', { getEntriesByType: () => [{ name: url }] });
+    vi.stubGlobal('fetch', fetchFont);
+    try {
+      await captureWebFonts(doc, new AbortController().signal);
+      expect(fetchFont).toHaveBeenCalledTimes(1);
+      expect(fetchFont).toHaveBeenCalledWith(url, expect.objectContaining({ credentials: 'omit' }));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    const glyphs = doc.fontOutlines![label.typography!.fontFaceId!]!;
+    expect(Object.keys(glyphs).sort()).toEqual(['H', 'i']);
+    expect(label.typography).toMatchObject({ fontFamily: 'Inter', fontFallbacks: ['SiteAlias'], fontPostscript: 'Inter-SemiBold' });
+    const copy = await figmaClipboard(doc);
+    const file = await figmaFile(doc, thumbnail);
+    const clipboard = decodeFigmaData(parseClipboardHtml(copy.html).fig).message;
+    for (const nodes of [clipboard.nodeChanges!, parseFigBuffer(file.bytes.buffer).nodeChanges]) {
+      const text = nodes.find(n => n.type === 'TEXT');
+      expect(text?.fontName).toMatchObject({ family: 'Inter', postscript: 'Inter-SemiBold' });
+      expect(text?.derivedTextData?.glyphs).toHaveLength(2);
+    }
+  });
+
+  it('keeps a custom font editable without caching an unrelated Inter outline', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    label.text = 'Hello';
+    label.typography!.fontFamily = 'Wonder';
+    label.textRuns![0]!.typography.fontFamily = 'GT Planar';
+    const copy = await figmaClipboard(doc);
+    const text = decodeFigmaData(parseClipboardHtml(copy.html).fig).message.nodeChanges!.find(n => n.type === 'TEXT');
+    expect(text?.fontName?.family).toBe('Wonder');
+    expect(text?.textData?.styleOverrideTable?.[0]?.fontName?.family).toBe('GT Planar');
+    expect(text?.derivedTextData).toBeUndefined();
+  });
+
+  it('prefers a named style and recognizes CSS aliases in the plugin font catalog', async () => {
+    const fontName = { family: 'GT Standard', style: 'L Regular' };
+    const listAvailableFontsAsync = vi.fn(async () => [
+      { fontName: { ...fontName, style: 'Regular' } }, { fontName },
+    ]);
+    vi.stubGlobal('figma', { listAvailableFontsAsync, loadFontAsync: vi.fn() });
+    try {
+      const resolver = new FontResolver();
+      const typo = { ...capture().root.children[0]!.typography!, fontFamily: '__GTStandard_abc123', fontStyleName: 'L Regular' };
+      expect(await Promise.all([resolver.resolveAndLoad(typo), resolver.resolveAndLoad(typo)])).toEqual([fontName, fontName]);
+      expect(listAvailableFontsAsync).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('uses measured soft breaks and line widths without inserting hard returns into editable text', async () => {
     const doc = capture();
     const title = doc.root.children[0]!;
@@ -57,6 +166,18 @@ describe('plugin-free Figma exports', () => {
         ] },
       });
     }
+  });
+
+  it('keeps the last line of a centered quote clear of the next inline span on paste', async () => {
+    const doc = capture();
+    const title = doc.root.children[0]!;
+    title.text = 'Hello world';
+    title.textRuns = [];
+    title.typography!.textAlignHorizontal = 'CENTER';
+    title.typography!.measuredLines = [{ start: 0, width: 50, x: 75 }, { start: 6, width: 55, x: 20 }];
+    const paste = decodeFigmaData(parseClipboardHtml((await figmaClipboard(doc)).html).fig).message;
+    const lines = paste.nodeChanges!.find(n => n.type === 'TEXT')?.derivedTextData?.baselines;
+    expect(lines?.map(line => line.position?.x)).toEqual([75, 20]);
   });
 
   it('keeps SVG curves, strokes and holes editable alongside bitmap images in both outputs', async () => {

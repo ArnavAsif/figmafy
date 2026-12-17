@@ -40,7 +40,7 @@ import {
   unwrapProxiedImageUrl,
 } from '../apps/chrome-extension/src/assets/mediaExtractor.js';
 import { executeWebsiteCapture } from '../apps/chrome-extension/src/capture/captureOrchestrator.js';
-import { editableCaptureOptions } from '../apps/chrome-extension/src/popup/captureOptions.js';
+import { editableCaptureOptions, restoreCaptureOptions } from '../apps/chrome-extension/src/popup/captureOptions.js';
 import { CaptureStateMachine } from '../apps/chrome-extension/src/capture/stateMachine.js';
 import { FigmaDesignImporter } from '../apps/figma-plugin/src/importer/importOrchestrator.js';
 import { DEFAULT_FIGMA_IMPORT_OPTIONS } from '../apps/figma-plugin/src/messages.js';
@@ -242,6 +242,12 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
     const options = editableCaptureOptions(saved);
     expect(options).toEqual({ ...saved, browserReference: false, recordMotion: false });
     expect(saved.browserReference).toBe(true);
+    const restored = restoreCaptureOptions({ animationMode: 'current-state', pauseAnimations: false,
+      extractTypography: false, viewportPreset: 'tablet', hideWidgets: false, recordMotion: true });
+    expect(restored).toMatchObject({ animationMode: 'stable', pauseAnimations: true, extractTypography: true,
+      hideWidgets: true, viewportPreset: 'tablet', motionMode: 'auto', recordMotion: false });
+    expect(restoreCaptureOptions({ motionMode: 'off', hideWidgets: false }))
+      .toMatchObject({ motionMode: 'off', hideWidgets: false });
     document.body.innerHTML = '<article>First card</article><article>Outside card</article>';
     assignRect(document.body.children[0]!, 40, 10, 400, 240);
     assignRect(document.body.children[1]!, 2400, 10, 400, 240);
@@ -364,6 +370,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
 
     const submitBtn = findNode(design.root, (n) => n.metadata?.sourceId === 'btn-submit-default');
     expect(collectSubtreeText(submitBtn!)).toBe('Submit');
+    expect(findNode(submitBtn!, n => n.type === 'TEXT')?.typography?.isSingleLine).toBe(true);
 
     // Quality report button integrity audit confirms 0 missing button labels!
     expect(design.qualityReport?.missingButtonTextCount).toBe(0);
@@ -434,6 +441,9 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
       'utf8',
     );
     document.documentElement.innerHTML = fixtureHtml;
+    // jsdom doesn't load the remote fixture images. Keep the animation
+    // regression independent of two consecutive image loading timeouts.
+    document.querySelectorAll('img').forEach(img => Object.defineProperty(img, 'complete', { value: true }));
     assignRect(document.body, 0, 0, 1440, 1200);
     document.querySelectorAll('header, section, article, button, input, nav, div, h1, h3, p, a, span, img, svg').forEach((el, idx) => {
       assignRect(el, (idx % 4) * 20, idx * 24, 240, 36);
@@ -920,7 +930,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
   });
 
   it('[v1.3.0 Heavy Animations & Tipalti fidelity] settles WAAPI finite entrances, pauses infinite marquees, locks scroll-revealed AOS/Framer sections without exposing hidden menus, unwraps <picture>, and handles planar matrix3d', async () => {
-    expect(APP_VERSION).toBe('1.8.7');
+    expect(APP_VERSION).toBe('1.8.11');
     expect(SCHEMA_VERSION).toBe('1.1.0');
     expect(DEFAULT_CAPTURE_OPTIONS.maxScrollSteps).toBeGreaterThanOrEqual(45);
 

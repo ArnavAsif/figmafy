@@ -1,15 +1,18 @@
 import { base64ToUint8Array } from '@web2figma/asset-manager';
-import type { DesignNode, TypographyStyle } from '@web2figma/shared-schema';
+import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
 import faces from 'virtual:figmafy-outlines';
 
 type Style = (type?: TypographyStyle) => { fontName: { family: string; style: string; postscript: string } };
 
 // Figma uses the cached glyph paths to paint pasted text before editing.
 // Keep the source string, style runs and UTF-16 indices on the native TEXT layer.
-export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
+export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web2FigmaDocument['fontOutlines']) {
   const cache = new Map<string, number>();
   return (node: DesignNode, style: Style) => {
     const text = node.text ?? '';
+    // Per-character paths cannot represent joined scripts, combining marks
+    // or bidi reordering. Keep the editable text for Figma's native shaper.
+    if (/[\p{Mark}\u0590-\u109f\u1780-\u17ff\u200c\u200d]/u.test(text)) return undefined;
     const t = node.typography;
     const size = t?.fontSize ?? 16;
     const lineHeight = t?.lineHeightPx || size * (t?.lineHeightPercent ?? 120) / 100;
@@ -18,14 +21,17 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
     let index = 0;
     for (const char of text) {
       const run = node.textRuns?.find(r => index >= r.start && index < r.end)?.typography ?? t;
-      const weight = Math.max(400, Math.min(700, Math.round((run?.fontWeight ?? 400) / 100) * 100));
-      const face = faces[weight]!;
+      const key = style(run).fontName;
+      const face = run?.fontFaceId ? outlines?.[run.fontFaceId]
+        : key.family.toLowerCase() === 'inter' && run?.fontStyle !== 'ITALIC'
+          ? faces[run?.fontWeight ?? 400] : undefined;
+      // Without the requested face let Figma resolve the native TEXT style.
+      if (!face) return undefined;
       const letter = run?.textTransform === 'UPPER' ? char.toUpperCase()
         : run?.textTransform === 'LOWER' ? char.toLowerCase() : char;
       const outline = face[/\s/.test(char) ? ' ' : letter];
       // Avoid partial words for scripts that need a different shaper.
       if (!outline) return undefined;
-      const key = style(run).fontName;
       fonts.set(key.family + '\0' + key.style, {
         key, fontLineHeight: 1.2, fontWeight: run?.fontWeight ?? 400, fontStyle: run?.fontStyle ?? 'NORMAL',
       });
@@ -35,9 +41,8 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
       index += char.length;
     }
     if (!items.length) return undefined;
-    const lines: { start: number; end: number; width: number; scale: number }[] = [];
-    // Inter is only the cached preview face. Preserve Chrome's soft breaks
-    // and line lengths even when the site's font has different advances.
+    const lines: { start: number; end: number; width: number; scale: number; x?: number }[] = [];
+    // Preserve Chrome's soft breaks and measured widths, including kerning.
     const measured = t?.measuredLines;
     if (measured?.length && !text.includes('\n') && measured[0]?.start === 0) {
       const indices = new Map(items.map((item, i) => [item.index, i]));
@@ -51,7 +56,7 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
         const natural = items.slice(start, visibleEnd).reduce((sum, item) => sum + item.width, 0);
         const scale = line.width / natural;
         if (!(scale >= 0.5 && scale <= 2)) break;
-        lines.push({ start, end, width: line.width, scale });
+        lines.push({ start, end, width: line.width, scale, x: line.x });
       }
       if (lines.length !== measured.length) lines.length = 0;
     }
@@ -83,8 +88,10 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[]) {
     const baselines = [];
     for (const [i, line] of lines.entries()) {
       const free = node.width - line.width;
-      const x = t?.textAlignHorizontal === 'CENTER' ? free / 2 : t?.textAlignHorizontal === 'RIGHT' ? free
-        : i === 0 ? t?.paragraphIndentPx ?? 0 : 0;
+      // A centered inline fragment can share the last line with another
+      // span. Centering that fragment independently makes the words overlap.
+      const x = line.x ?? (t?.textAlignHorizontal === 'CENTER' ? free / 2 : t?.textAlignHorizontal === 'RIGHT' ? free
+        : i === 0 ? t?.paragraphIndentPx ?? 0 : 0);
       const lineY = top + i * lineHeight;
       const lineAscent = lineHeight / 2 + size * 0.36;
       const y = lineY + lineAscent;

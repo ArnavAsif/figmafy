@@ -1,5 +1,6 @@
 import { attachVisualLayers, captureReference, recordMotion, requestVisual } from './visualLayers.js';
 import { captureEmbeds } from './captureEmbeds.js';
+import { captureWebFonts } from './webFonts.js';
 import { AssetRegistry } from '@web2figma/asset-manager';
 import { convertCaptureToDesign } from '@web2figma/converter';
 import {
@@ -18,6 +19,7 @@ import {
 } from '../assets/mediaExtractor.js';
 import {
   pausePageAnimations,
+  hideCaptureWidgets,
   recoverScrollPoses,
   activateOptionalFonts,
   waitForFontsAndImages,
@@ -63,9 +65,11 @@ export async function executeWebsiteCapture(
   const savedState = captureCurrentPageState();
   let restoreAnimations: (() => void) | null = null;
   let poses: Map<HTMLElement, string> | undefined;
+  let canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement> | undefined;
   let restorePoses: (() => void) | undefined;
   let restoreLazyImages: (() => void) | null = null;
   let restoreFonts: (() => void) | null = null;
+  let restoreWidgets: (() => void) | undefined;
 
   machine.transition('PREPARING', 4, 'Preparing page for capture...');
 
@@ -95,8 +99,12 @@ export async function executeWebsiteCapture(
     const fullPage = options.mode === 'full-page';
     const canRecord = !viewportOverride?.simulated && options.viewportPreset === 'current' &&
       (fullPage || options.mode === 'visible-viewport');
+    if (options.hideWidgets && !multiTargets.length) {
+      restoreWidgets = hideCaptureWidgets();
+      await waitForLayoutStabilization(machine.signal, 2);
+    }
     const motion = canRecord && options.recordMotion
-      ? await recordMotion(machine, fullPage, warnings) : null;
+      ? await recordMotion(machine, fullPage, warnings) : [];
     if (canRecord && options.recordMotion && !options.browserReference) await requestVisual('stop').catch(() => {});
     machine.throwIfCancelled();
 
@@ -130,9 +138,11 @@ export async function executeWebsiteCapture(
             restoreAnimations = pausePageAnimations(revealedElements);
           }
         },
+        canRecord,
       );
       pageDims = { width: prep.width, height: prep.height };
       restoreLazyImages = prep.restoreLazyImages;
+      canvasFrames = prep.canvasFrames;
       if (useStableMode) poses = prep.visibleTransforms;
     }
 
@@ -269,7 +279,9 @@ export async function executeWebsiteCapture(
         machine,
         warnings,
         unfilteredImageCache,
+        canvasFrames,
       );
+      canvasFrames?.clear();
 
       if (options.mode === 'full-page' && !singleTarget) {
         // Overflowing carousels and off-screen menus must not widen the exported canvas.
@@ -366,6 +378,11 @@ export async function executeWebsiteCapture(
     };
 
     const designDocument = convertCaptureToDesign(rawDocument);
+    if (options.extractTypography) {
+      machine.transition('CONVERTING', 92, 'Matching website fonts...');
+      await captureWebFonts(designDocument, machine.signal);
+      machine.throwIfCancelled();
+    }
     if (fullPage || options.mode === 'visible-viewport') {
       // Keep editable off-canvas slides accessible even when the website hides
       // page overflow. The optional reference frame already clips its own tiles.
@@ -378,6 +395,7 @@ export async function executeWebsiteCapture(
     machine.transition('COMPLETED', 100, 'Capture completed!');
     return designDocument;
   } finally {
+    restoreWidgets?.();
     restorePoses?.();
     restoreFonts?.();
     if (restoreLazyImages) restoreLazyImages();

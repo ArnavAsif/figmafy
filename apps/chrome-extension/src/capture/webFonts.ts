@@ -1,0 +1,253 @@
+import { create, type Font } from 'fontkit';
+import { encodePathCommandsBlob } from '@open-pencil/fig/node-change';
+import { uint8ArrayToBase64 } from '@web2figma/asset-manager';
+import { isGenericFamily } from '@web2figma/converter';
+import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
+
+type Face = { family: string; min: number; max: number; italic: boolean };
+type FontRequest = { sample: TypographyStyle; styles: Set<TypographyStyle>; chars: Set<string> };
+type GlyphMap = NonNullable<Web2FigmaDocument['fontOutlines']>[string];
+
+function normalize(family: string) {
+  return family.trim().replace(/^["']|["']$/g, '').toLowerCase();
+}
+
+// FontFaceSet.check can succeed for an unknown local family. A missing family
+// leaves the text width dependent on which generic font comes after it.
+function createStackMatcher() {
+  let canvas: CanvasRenderingContext2D | null | undefined;
+  const loaded = new Set(Array.from(document.fonts ?? [])
+    .filter(face => face.status === 'loaded').map(face => normalize(face.family)));
+  return (t: TypographyStyle, text: string) => {
+    if (!document.fonts?.check || !t.fontFallbacks.some(f => !isGenericFamily(f))) return;
+    const sample = Array.from(text.trim().slice(0, 48)).slice(0, 24).join('');
+    if (!sample) return;
+    if (canvas === undefined) canvas = document.createElement('canvas').getContext('2d');
+    const ctx = canvas;
+    if (!ctx) return;
+    const prefix = (t.fontStyle === 'ITALIC' ? 'italic ' : '') + t.fontWeight + ' 48px ';
+    const width = (family: string) => {
+      ctx.font = prefix + family;
+      return ctx.measureText(sample).width;
+    };
+    const mono = width('monospace');
+    const serif = width('serif');
+    if (mono === serif) return;
+    const stack = [t.fontFamily, ...t.fontFallbacks];
+    for (const family of stack) {
+      if (isGenericFamily(family)) continue;
+      const name = JSON.stringify(family);
+      // Duplicate @font-face rules can make check() return false even for a
+      // rendered face. Measure loaded families before trying the next name.
+      try {
+        if (!loaded.has(normalize(family)) && !document.fonts.check(prefix + name, sample)) continue;
+      } catch { return; }
+      const a = width(name + ', monospace');
+      const b = width(name + ', serif');
+      if (a === mono && b === serif) continue;
+      // Mixed glyph coverage is ambiguous. Keep the declared family.
+      if (a === b && family !== t.fontFamily) {
+        t.fontFamily = family;
+        t.fontFallbacks = stack.filter(f => f !== family);
+      }
+      return;
+    }
+  };
+}
+
+function collectText(root: DesignNode) {
+  const requests = new Map<string, FontRequest>();
+  const matchStack = createStackMatcher();
+  function add(t: TypographyStyle | undefined, text: string) {
+    if (!t) return;
+    const value = t.textTransform === 'UPPER' ? text.toUpperCase() : t.textTransform === 'LOWER' ? text.toLowerCase() : text;
+    matchStack(t, value);
+    const key = JSON.stringify([normalize(t.fontFamily), t.fontWeight, t.fontStyle, t.fontVariationSettings]);
+    const request = requests.get(key) ?? { sample: t, styles: new Set<TypographyStyle>(), chars: new Set<string>() };
+    request.styles.add(t);
+    for (const char of value) {
+      if (request.chars.size >= 512) break;
+      request.chars.add(/\s/.test(char) ? ' ' : char);
+    }
+    requests.set(key, request);
+  }
+  function visit(node: DesignNode) {
+    if (node.type === 'TEXT' && node.text) {
+      add(node.typography, node.text);
+      for (const run of node.textRuns ?? []) add(run.typography, node.text.slice(run.start, run.end));
+    }
+    node.children.forEach(visit);
+  }
+  visit(root);
+  return requests;
+}
+
+// Only consider font resources already requested by the browser. CSS aliases
+// provide the link from a hashed file URL to its family, style and weight.
+function sources() {
+  const urls = new Set(performance.getEntriesByType('resource').map(entry => entry.name));
+  const rules = new Map<string, Face[]>();
+  const visited = new Set<CSSStyleSheet>();
+  function scan(list: CSSRuleList, base: string) {
+    for (const rule of list) {
+      if (rule instanceof CSSFontFaceRule) {
+        const style = rule.style;
+        const [min, max] = (style.fontWeight || 'normal').split(/\s+/).map(w => w === 'bold' ? 700 : Number(w) || 400);
+        for (const match of style.getPropertyValue('src').matchAll(/url\(\s*["']?([^"')]+)/gi)) {
+          const url = new URL(match[1]!, base).href;
+          if (!urls.has(url) || !/^https?:/i.test(url)) continue;
+          const entries = rules.get(url) ?? [];
+          entries.push({ family: normalize(style.fontFamily), min: min!, max: max ?? min!,
+            italic: /italic|oblique/.test(style.fontStyle) });
+          rules.set(url, entries);
+        }
+      } else if (rule instanceof CSSImportRule && rule.styleSheet) visit(rule.styleSheet);
+      else if (rule instanceof CSSGroupingRule) scan(rule.cssRules, base);
+    }
+  }
+  function visit(sheet: CSSStyleSheet) {
+    if (visited.has(sheet) || sheet.disabled) return;
+    visited.add(sheet);
+    try { scan(sheet.cssRules, sheet.href || document.baseURI); } catch { /* Cross-origin stylesheets. */ }
+  }
+  for (const sheet of [...document.styleSheets, ...(document.adoptedStyleSheets ?? [])]) visit(sheet);
+  // A cross-origin stylesheet may hide its rules while the font itself is CORS accessible.
+  for (const url of urls) {
+    if (/^https?:.*\.(woff2?|otf|ttf)(?:[?#]|$)/i.test(url) && !rules.has(url)) rules.set(url, []);
+  }
+  return rules;
+}
+
+function outline(font: Font, char: string) {
+  const code = char.codePointAt(0)!;
+  if (!font.hasGlyphForCodePoint(code)) return;
+  const glyph = font.glyphForCodePoint(code);
+  // Fontkit paths use a Y-up baseline. The encoder expects screen coordinates.
+  const commands = glyph.path.commands.map(({ command, args }) => {
+    const [a, b, c, d, e, f] = args;
+    switch (command) {
+      case 'moveTo': return { type: 'M', x: a, y: -b! };
+      case 'lineTo': return { type: 'L', x: a, y: -b! };
+      case 'quadraticCurveTo': return { type: 'Q', x1: a, y1: -b!, x: c, y: -d! };
+      case 'bezierCurveTo': return { type: 'C', x1: a, y1: -b!, x2: c, y2: -d!, x: e, y: -f! };
+      case 'closePath': return { type: 'Z' };
+    }
+  });
+  if (!commands.length && char !== ' ') return;
+  const bytes = encodePathCommandsBlob(commands.length ? commands : [{ type: 'Z' }], font.unitsPerEm);
+  return { path: uint8ArrayToBase64(bytes), advance: glyph.advanceWidth / font.unitsPerEm };
+}
+
+function variation(font: Font, t: TypographyStyle) {
+  const axes = font.variationAxes;
+  const values: Record<string, number> = {};
+  if (axes.wght) values.wght = t.fontWeight;
+  if (axes.ital) values.ital = t.fontStyle === 'ITALIC' ? 1 : 0;
+  for (const match of (t.fontVariationSettings ?? '').matchAll(/["'](\w{4})["']\s+(-?[\d.]+)/g)) {
+    if (axes[match[1]!]) values[match[1]!] = Number(match[2]);
+  }
+  return Object.keys(values).length ? font.getVariation(values) : font;
+}
+
+async function load(url: string, signal: AbortSignal) {
+  const response = await fetch(url, { signal, credentials: 'omit', cache: 'force-cache' });
+  const limit = 4 * 1024 * 1024;
+  if (!response.ok || Number(response.headers.get('content-length')) > limit) return;
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!bytes.length || bytes.length > limit) return;
+  // fontkit accepts Uint8Array in browsers, its Node typings require Buffer.
+  const font = create(bytes as Buffer);
+  if ('fonts' in font || !font.unitsPerEm || !font.familyName) return;
+  // Decode the optional tables here, inside the per-resource error boundary.
+  const variable = Boolean(font.variationAxes.wght);
+  const preferred = font.getName('preferredFamily', 'en') || font.familyName;
+  const subfamily = font.getName('preferredSubfamily', 'en') || font.subfamilyName;
+  // Some foundries put a localized weight in the desktop family name and
+  // expose the same word as a typographic subfamily. Keep that full family
+  // and let the numeric CSS weight supply the standard Figma style.
+  const separateFace = !variable && normalize(font.familyName) === normalize(preferred + ' ' + subfamily) &&
+    !/^(?:(?:extra|ultra|semi|demi)?\s*(?:light|bold|black)|thin|regular|normal|medium|heavy)(?: italic)?$/i.test(subfamily);
+  const family = separateFace ? font.familyName : preferred;
+  const style = separateFace ? undefined : subfamily;
+  const postscript = font.postscriptName;
+  return { font, family, preferred, style, variable, postscript };
+}
+
+export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSignal) {
+  if (typeof CSSFontFaceRule === 'undefined' || !performance.getEntriesByType) return;
+  const requests = collectText(doc.root);
+  if (!requests.size) return;
+  const names = () => [...new Set([...requests.values()].map(r => r.sample.fontFamily))];
+  const families = new Set(names().map(normalize));
+  const entries = [...sources()].filter(([, faces]) => !faces.length || faces.some(f => families.has(f.family))).slice(0, 24);
+  if (!entries.length) {
+    doc.metadata.fontsDetected = names();
+    return;
+  }
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(4000)]);
+  type Source = NonNullable<Awaited<ReturnType<typeof load>>>;
+  const matches = new Map<FontRequest, { distance: number; fonts: Source[] }>();
+  for (let i = 0; i < entries.length && !timeout.aborted; i += 4) {
+    await Promise.all(entries.slice(i, i + 4).map(async ([url, faces]) => {
+      try {
+        const source = await load(url, timeout);
+        if (!source) return;
+        const { font } = source;
+        if (!faces.length) {
+          const weight = font['OS/2']?.usWeightClass || 400;
+          faces.push({ family: normalize(source.preferred),
+            min: font.variationAxes.wght?.min ?? weight, max: font.variationAxes.wght?.max ?? weight,
+            italic: Boolean(font.italicAngle) });
+        }
+        for (const request of requests.values()) {
+          const t = request.sample;
+          for (const face of faces) {
+            if (face.family !== normalize(t.fontFamily)) continue;
+            const distance = Math.max(face.min - t.fontWeight, t.fontWeight - face.max, 0)
+              + (face.italic === (t.fontStyle === 'ITALIC') ? 0 : 1000);
+            const best = matches.get(request);
+            if (!best || distance < best.distance) matches.set(request, { distance, fonts: [source] });
+            else if (distance === best.distance) best.fonts.push(source);
+          }
+        }
+      } catch { /* An unavailable or unsupported font must not interrupt capture. */ }
+    }));
+  }
+  let index = 0;
+  let remaining = 4 * 1024 * 1024;
+  for (const [request, match] of matches) {
+    if (signal.aborted) return;
+    const t = request.sample;
+    const glyphs: GlyphMap = {};
+    const id = 'face-' + index++;
+    for (const source of match.fonts) {
+      try {
+        const font = variation(source.font, t);
+        const flags = font['OS/2']?.fsType;
+        if (flags?.noEmbedding || flags?.bitmapOnly || flags?.noSubsetting) continue;
+        for (const char of request.chars) {
+          if (glyphs[char] || remaining <= 0) continue;
+          const glyph = outline(font, char);
+          if (!glyph) continue;
+          remaining -= glyph.path.length;
+          glyphs[char] = glyph;
+        }
+      } catch { /* A broken subset can still have usable naming records. */ }
+    }
+    const { family, preferred, style, variable, postscript } = match.fonts[0]!;
+    const hasGlyphs = Object.keys(glyphs).length > 0;
+    if (hasGlyphs) (doc.fontOutlines ??= {})[id] = glyphs;
+    for (const item of request.styles) {
+      if (family && family !== item.fontFamily) {
+        item.fontFallbacks = [...new Set([preferred, item.fontFamily, ...item.fontFallbacks])].filter(f => f !== family);
+        item.fontFamily = family;
+      }
+      if (!variable) {
+        item.fontStyleName = style;
+        item.fontPostscript = postscript;
+      }
+      if (hasGlyphs) item.fontFaceId = id;
+    }
+  }
+  doc.metadata.fontsDetected = names();
+}
