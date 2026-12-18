@@ -4,6 +4,8 @@
 
 All processing runs **100% locally** inside Chrome and Figma. No backend server, no paid API, no analytics, and no Chrome Web Store developer account are required.
 
+**Claude automation (optional):** the Figmafy MCP server lets Claude open websites, capture them at several widths and import them into an open Figma file. It runs on your computer and connects to the extension and plugin over `localhost` only. See [apps/mcp-server/README.md](apps/mcp-server/README.md).
+
 For **Full Page Capture** at the current tab size, keep the tab active until capture finishes. With images enabled, Figmafy can briefly scroll to embedded players and widgets and save visible iframe crops as still images. It uses the active tab screenshot permission and keeps the surrounding page editable. Covered or oversized frames may be skipped. Close any unwanted dialogs before capture so they aren't included in the design.
 
 Open **Text fonts** in Capture Preview to see the families used by the exported layers. When Chrome can read a loaded web font, Figmafy resolves its internal family and style names and caches the used glyph outlines for Copy to Figma and .fig files. Font files are not installed. Editing requires the corresponding fonts in Figma. Restricted fonts, unsupported scripts and unavailable web fonts may render differently.
@@ -16,7 +18,8 @@ Open **Text fonts** in Capture Preview to see the families used by the exported 
 web2figma/
 ├── apps/
 │   ├── chrome-extension/     # Manifest V3 Chrome Extension (React + TS + Vite)
-│   └── figma-plugin/         # Official Figma Plugin API importer (TS + React + Vite)
+│   ├── figma-plugin/         # Official Figma Plugin API importer (TS + React + Vite)
+│   └── mcp-server/           # @figmafy/mcp: local MCP server, CLI and localhost bridge for Claude
 ├── packages/
 │   ├── shared-schema/        # Versioned Web2Figma Design JSON schema, validator & sanitizer
 │   ├── asset-manager/        # Asset registry, CORS-safe fetch, MIME detection, ZIP export/import
@@ -25,7 +28,8 @@ web2figma/
 └── docs/
     ├── INSTALLATION.md       # Step-by-step local Chrome & Figma setup
     ├── DEVELOPMENT.md        # Architecture, scripts, schema details & extension guide
-    └── TROUBLESHOOTING.md    # Common issues, CORS, fonts, and Figma import fixes
+    ├── TROUBLESHOOTING.md    # Common issues, CORS, fonts, and Figma import fixes
+    └── MCP.md                # MCP bridge architecture, security and release notes
 ```
 
 ---
@@ -50,12 +54,12 @@ web2figma/
   - **Capture Quality Report**: Honest fidelity score (0–100, never falsely claiming 100% when mismatches exist), editable vs hybrid-partial node counts, Auto Layout vs coordinate fallback counts, unsupported CSS breakdown, and approximate viewport pixel similarity comparison against the real browser screenshot.
   - **Copy to Figma** and **Download .fig** use the same capture. **Plugin ZIP** packages the design and assets. **JSON exports** contains Download JSON and Copy Design JSON.
 - **Privacy & Minimum Permissions**:
-  - Uses `activeTab`, `scripting`, `storage`, `downloads`, and `tabCapture`. The tab video stream is requested only for the motion and browser reference options. No audio is requested.
+  - Uses `activeTab`, `scripting`, `storage`, `downloads`, `tabCapture`, and `alarms`. The tab video stream is requested only for the motion and browser reference options. No audio is requested. `alarms` reconnects MCP Automation when it is turned on.
   - Optional `<all_urls>` host permission can be toggled in Settings solely to embed cross-origin CDN images blocked by page CORS.
   - Blocks Chrome internal pages (`chrome://`, `chrome-extension://`, Chrome Web Store).
 
 ### Figma Plugin (Official Figma Plugin API)
-- **100% Local**: `networkAccess.allowedDomains: ["none"]`.
+- **Local only**: `networkAccess.allowedDomains` lists only `ws://localhost:3847`–`3850`, used by the optional Claude connection to the Figmafy MCP server on the same computer. Manual ZIP and JSON imports make no network requests.
 - **Import Modes**: Upload `.zip`, upload `.json`, or paste Design JSON directly into the plugin's **Paste Design JSON** tab (backwards compatible with v1.0.0 and v1.1.0 exports).
 - **Editable Layer Generation**:
   - Frames, nested Frames, editable Text nodes (including **Rich Text Inline Runs** via `setRangeFontName`, `setRangeFontSize`, `setRangeFills`, `setRangeTextDecoration`, `setRangeLetterSpacing`, and `setRangeHyperlink`), Images (`figma.createImage`), inline SVGs (`figma.createNodeFromSvg`), Rectangles, Ellipses (`figma.createEllipse`), Lines, and Groups.
@@ -155,3 +159,5 @@ The native exporters use `@figit/fig-kiwi` and depend on Figma's internal format
 - [docs/INSTALLATION.md](docs/INSTALLATION.md) — Detailed installation steps and verification
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) — Architecture, schema reference, and testing checklist
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) — Common errors and fixes
+- [apps/mcp-server/README.md](apps/mcp-server/README.md) — Claude (MCP) automation setup, tools and security
+- [docs/MCP.md](docs/MCP.md) — MCP bridge architecture, tests and release process

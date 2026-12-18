@@ -90,7 +90,7 @@ describe('shared-schema validation & sanitization', () => {
         api?: string;
       };
 
-    expect(APP_VERSION).toBe('1.8.14');
+    expect(APP_VERSION).toBe('1.8.15');
     expect(readJson('package.json').version).toBe(APP_VERSION);
     expect(readJson('packages/shared-schema/package.json').version).toBe(APP_VERSION);
     expect(readJson('packages/asset-manager/package.json').version).toBe(APP_VERSION);
@@ -98,6 +98,7 @@ describe('shared-schema validation & sanitization', () => {
     expect(readJson('apps/chrome-extension/package.json').version).toBe(APP_VERSION);
     expect(readJson('apps/chrome-extension/public/manifest.json').version).toBe(APP_VERSION);
     expect(readJson('apps/figma-plugin/package.json').version).toBe(APP_VERSION);
+    expect(readJson('apps/mcp-server/package.json').version).toBe(APP_VERSION);
     // Figma Plugin API platform version must remain "1.0.0"
     expect(readJson('apps/figma-plugin/manifest.json').api).toBe('1.0.0');
   });

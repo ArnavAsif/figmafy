@@ -1,3 +1,4 @@
+import { McpAutomationSection } from './McpAutomationSection.js';
 import { NumberField } from './NumberField.js';
 import { useEffect, useState } from 'react';
 import { Moon, Shield, Sun } from 'lucide-react';
@@ -143,6 +144,8 @@ export function SettingsPanel({
         <NumberField label="Max scroll steps" min={3} max={100} value={options.maxScrollSteps}
           onCommit={maxScrollSteps => onChangeOptions({ ...options, maxScrollSteps })} />
       </div>
+
+      <McpAutomationSection />
     </div>
   );
 }

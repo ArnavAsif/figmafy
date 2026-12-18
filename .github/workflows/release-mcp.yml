@@ -1,0 +1,82 @@
+# Publishes @figmafy/mcp to npm. Runs only on an mcp-v* tag or a manual run.
+# Before the first run: create the npm org "figmafy", choose a license, and set up
+# npm trusted publishing for this workflow (or add an NPM_TOKEN secret).
+name: Release MCP package
+
+on:
+  push:
+    tags: ['mcp-v*']
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Run every check and npm publish --dry-run only'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-mcp
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: true
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        node: ['20', '22']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run verify:mcp-package
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm provenance and trusted publishing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+      - run: npm install -g npm@latest
+      - run: npm ci
+      - name: Check versions
+        shell: bash
+        run: |
+          version=$(node -p "require('./apps/mcp-server/package.json').version")
+          root=$(node -p "require('./package.json').version")
+          app=$(node -p "require('./packages/shared-schema/package.json').version")
+          [ "$version" = "$root" ] && [ "$version" = "$app" ] || { echo "Version mismatch: mcp $version, root $root, shared-schema $app"; exit 1; }
+          if [ "${GITHUB_REF_TYPE}" = "tag" ] && [ "${GITHUB_REF_NAME}" != "mcp-v$version" ]; then
+            echo "Tag ${GITHUB_REF_NAME} does not match version $version"; exit 1
+          fi
+          license=$(node -p "require('./apps/mcp-server/package.json').license")
+          [ "$license" != "UNLICENSED" ] || { echo "Choose a license in apps/mcp-server/package.json before publishing."; exit 1; }
+      - run: npm run build:mcp
+      - name: Publish
+        working-directory: apps/mcp-server
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.dry_run }}" = "true" ]; then
+            npm publish --provenance --access public --dry-run
+          else
+            npm publish --provenance --access public
+          fi

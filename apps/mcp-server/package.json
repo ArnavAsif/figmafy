@@ -1,0 +1,48 @@
+{
+  "name": "@figmafy/mcp",
+  "version": "1.8.15",
+  "description": "Figmafy MCP server: let Claude and other MCP clients capture websites with the Figmafy Chrome Extension and import them as editable Figma designs. Runs locally.",
+  "type": "module",
+  "license": "UNLICENSED",
+  "bin": {
+    "figmafy-mcp": "dist/cli.js"
+  },
+  "main": "./dist/cli.js",
+  "files": [
+    "dist/cli.js",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "figma",
+    "claude",
+    "website-to-figma",
+    "chrome-extension"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify:package": "node scripts/verify-package.mjs",
+    "prepublishOnly": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "jszip": "^3.10.1",
+    "ws": "^8.23.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.18.1",
+    "@web2figma/asset-manager": "*",
+    "@web2figma/shared-schema": "*",
+    "esbuild": "^0.25.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

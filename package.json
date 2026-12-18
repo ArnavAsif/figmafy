@@ -1,6 +1,6 @@
 {
   "name": "web2figma",
-  "version": "1.8.14",
+  "version": "1.8.15",
   "private": true,
   "description": "Web2Figma — Capture websites from Chrome and convert them into editable Figma designs locally.",
   "workspaces": [
@@ -8,7 +8,7 @@
     "apps/*"
   ],
   "scripts": {
-    "build": "npm run build --workspace=packages/shared-schema && npm run build --workspace=packages/asset-manager && npm run build --workspace=packages/converter && npm run build --workspace=apps/chrome-extension && npm run build --workspace=apps/figma-plugin",
+    "build": "npm run build --workspace=packages/shared-schema && npm run build --workspace=packages/asset-manager && npm run build --workspace=packages/converter && npm run build --workspace=apps/chrome-extension && npm run build --workspace=apps/figma-plugin && npm run build --workspace=apps/mcp-server",
     "build:packages": "npm run build --workspace=packages/shared-schema && npm run build --workspace=packages/asset-manager && npm run build --workspace=packages/converter",
     "build:extension": "npm run build:packages && npm run build --workspace=apps/chrome-extension",
     "build:plugin": "npm run build:packages && npm run build --workspace=apps/figma-plugin",
@@ -16,7 +16,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "eslint packages apps tests",
-    "clean": "node scripts/clean.mjs"
+    "clean": "node scripts/clean.mjs",
+    "build:mcp": "npm run build:packages && npm run build --workspace=apps/mcp-server",
+    "verify:mcp-package": "npm run verify:package --workspace=apps/mcp-server"
   },
   "devDependencies": {
     "@eslint/js": "^9.18.0",

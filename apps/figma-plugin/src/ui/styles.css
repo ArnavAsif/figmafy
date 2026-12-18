@@ -374,3 +374,28 @@ button:focus-visible, textarea:focus-visible, input:focus-visible {
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+/* Claude automation panel */
+.claude-panel { display: flex; flex-direction: column; gap: 10px; }
+.claude-panel .section-label { margin-bottom: 0; align-items: center; }
+.panel-desc, .muted { font-size: 11.5px; color: var(--text-muted); }
+.panel-desc { color: var(--text-secondary); }
+.claude-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; }
+.status-chip { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 6px; }
+.status-chip.ok { background: var(--success-soft); color: var(--success); }
+.status-chip.warn { background: var(--warning-soft); color: var(--warning); }
+.status-chip.bad { background: var(--danger-soft); color: var(--danger); }
+.file-box { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--bg); font-size: 12.5px; }
+.file-box svg { margin-top: 2px; color: var(--accent); flex-shrink: 0; }
+.pair-box { display: flex; flex-direction: column; gap: 4px; }
+.pair-row { display: flex; gap: 6px; margin-top: 4px; }
+.field-label { font-size: 12px; font-weight: 600; margin-bottom: 4px; display: block; }
+.text-input { flex: 1; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--bg); color: var(--text); font: inherit; font-size: 12.5px; }
+#pair-code { text-transform: uppercase; letter-spacing: .5px; }
+.claude-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.claude-actions .btn { width: auto; flex: 1 1 auto; }
+.diag { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10.5px; }
+.claude-btn { display: inline-flex; align-items: center; gap: 5px; }
+.claude-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--border-strong); }
+.claude-dot.ok { background: var(--success); }
+.claude-dot.bad { background: var(--danger); }

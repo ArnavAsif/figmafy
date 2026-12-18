@@ -1,0 +1,15 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "DOM"],
+    "types": ["node"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "noEmit": true,
+    "paths": {
+      "@web2figma/shared-schema": ["../../packages/shared-schema/src/index.ts"],
+      "@web2figma/asset-manager": ["../../packages/asset-manager/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts"]
+}

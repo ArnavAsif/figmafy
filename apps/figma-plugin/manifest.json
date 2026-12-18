@@ -4,9 +4,18 @@
   "api": "1.0.0",
   "main": "dist/code.js",
   "ui": "dist/ui.html",
-  "editorType": ["figma"],
+  "editorType": [
+    "figma"
+  ],
   "documentAccess": "dynamic-page",
   "networkAccess": {
-    "allowedDomains": ["none"]
-  }
+    "allowedDomains": [
+      "ws://localhost:3847",
+      "ws://localhost:3848",
+      "ws://localhost:3849",
+      "ws://localhost:3850"
+    ],
+    "reasoning": "Figmafy connects only to the Figmafy MCP server running on your own computer (localhost) so Claude can send website captures to this file. Nothing is sent to the internet."
+  },
+  "enablePrivatePluginApi": true
 }

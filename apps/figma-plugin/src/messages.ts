@@ -56,7 +56,42 @@ export interface ImportSummaryReport {
   warnings: string[];
   prototypeReady: boolean;
   durationMs: number;
+  /** Present for imports that used a placement. */
+  placement?: ImportPlacementResult;
 }
+
+/** Where an automated (Claude) import goes. Manual imports omit it. */
+export interface ImportPlacement {
+  pageName?: string;
+  frameName?: string;
+  /** Stored on the root frame; an existing frame with the same key is reused. */
+  key?: string;
+  reimport?: boolean;
+}
+
+export interface ImportPlacementResult {
+  skipped: boolean;
+  nodeId: string;
+  pageId: string;
+  pageName: string;
+  frameName: string;
+}
+
+export interface FileInfo {
+  fileName: string;
+  fileKey?: string;
+  currentPageName: string;
+}
+
+/** Sandbox calls made by the Claude bridge in the UI. */
+export type BridgeCallMethod =
+  | 'getFileInfo'
+  | 'listPages'
+  | 'createPage'
+  | 'verify'
+  | 'exportNode'
+  | 'storageGet'
+  | 'storageSet';
 
 export type UiToPluginMessage =
   | {
@@ -65,13 +100,19 @@ export type UiToPluginMessage =
       binaryAssets: Record<string, Uint8Array>;
       svgAssets: Record<string, string>;
       options: FigmaImportOptions;
+      /** Set for Claude imports so replies can be matched. */
+      requestId?: string;
+      placement?: ImportPlacement;
     }
-  | { type: 'CANCEL_IMPORT' }
-  | { type: 'RESIZE_UI'; width: number; height: number };
+  | { type: 'CANCEL_IMPORT'; requestId?: string }
+  | { type: 'RESIZE_UI'; width: number; height: number }
+  | { type: 'BRIDGE_CALL'; requestId: string; method: BridgeCallMethod; params?: Record<string, unknown> };
 
 export type PluginToUiMessage =
   | { type: 'CANVAS_CAPTURE'; name: string; bytes: Uint8Array }
-  | { type: 'IMPORT_PROGRESS'; payload: ImportProgressPayload }
-  | { type: 'IMPORT_COMPLETE'; report: ImportSummaryReport }
-  | { type: 'IMPORT_ERROR'; error: string }
-  | { type: 'IMPORT_CANCELLED' };
+  | { type: 'IMPORT_PROGRESS'; payload: ImportProgressPayload; requestId?: string }
+  | { type: 'IMPORT_COMPLETE'; report: ImportSummaryReport; requestId?: string }
+  | { type: 'IMPORT_ERROR'; error: string; requestId?: string }
+  | { type: 'IMPORT_CANCELLED'; requestId?: string }
+  | { type: 'BRIDGE_RESULT'; requestId: string; ok: boolean; result?: unknown; error?: string; code?: string }
+  | { type: 'FILE_INFO'; info: FileInfo };

@@ -113,7 +113,10 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
       .catch(() => {});
 
     const listener = (msg: ExtensionMessage) => {
-      if (msg.type === 'CAPTURE_PROGRESS') {
+      if (msg.type === 'CAPTURE_PROGRESS' && msg.automationId) {
+        // Claude-driven captures run in their own window; keep this popup's state.
+        return;
+      } else if (msg.type === 'CAPTURE_PROGRESS') {
         // The capture is exportable only after the complete document has arrived.
         setProgress(msg.progress.stage === 'COMPLETED'
           ? { ...msg.progress, message: 'Receiving captured layers and images...' }

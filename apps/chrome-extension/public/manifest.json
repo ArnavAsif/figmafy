@@ -1,14 +1,15 @@
 {
   "manifest_version": 3,
   "name": "Figmafy",
-  "version": "1.8.14",
+  "version": "1.8.15",
   "description": "Capture accessible websites in Chrome and convert them into editable Figma layers locally.",
   "permissions": [
     "activeTab",
     "tabCapture",
     "scripting",
     "storage",
-    "downloads"
+    "downloads",
+    "alarms"
   ],
   "optional_host_permissions": [
     "<all_urls>"
@@ -30,5 +31,6 @@
     "16": "icons/icon-16.png",
     "48": "icons/icon-48.png",
     "128": "icons/icon-128.png"
-  }
+  },
+  "minimum_chrome_version": "116"
 }

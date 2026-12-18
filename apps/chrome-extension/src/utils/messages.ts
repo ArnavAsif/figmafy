@@ -43,6 +43,36 @@ export interface StoredCaptureState {
   updatedAt: number;
 }
 
+export interface McpAutomationSettings {
+  enabled: boolean;
+  /** 'auto' tries every Figmafy port (3847-3850). */
+  port: number | 'auto';
+  autoReconnect: boolean;
+  allowBatch: boolean;
+  /** Used when Claude does not request a width. */
+  defaultViewport: 'desktop' | 'laptop' | 'tablet' | 'mobile';
+}
+
+export const DEFAULT_MCP_SETTINGS: McpAutomationSettings = {
+  enabled: false,
+  port: 'auto',
+  autoReconnect: true,
+  allowBatch: true,
+  defaultViewport: 'desktop',
+};
+
+export interface McpAutomationStatus {
+  settings: McpAutomationSettings;
+  state: 'disabled' | 'unpaired' | 'connecting' | 'connected' | 'disconnected' | 'error';
+  paired: boolean;
+  hostPermission: boolean;
+  port?: number;
+  serverVersion?: string;
+  error?: string;
+  lastTestMs?: number;
+  activeTask?: { url: string; message: string; percent: number };
+}
+
 export interface VisualRequest {
   type: 'CAPTURE_VISUAL';
   kind: 'motion' | 'tile' | 'stop';
@@ -81,6 +111,10 @@ export type ExtensionMessage =
       options: CaptureOptions;
       viewportOverride?: Partial<CaptureViewport>;
       useSelectorResult?: boolean;
+      /** MCP automation: capture the first element matching each selector. */
+      selectors?: string[];
+      /** MCP automation: tags progress messages so the popup ignores them. */
+      automationId?: string;
     }
   | {
       type: 'START_SECTION_PICKER';
@@ -101,7 +135,15 @@ export type ExtensionMessage =
   | {
       type: 'CAPTURE_PROGRESS';
       progress: CaptureProgressEvent;
+      automationId?: string;
     }
+  | { type: 'MCP_GET_STATUS' }
+  | { type: 'MCP_UPDATE_SETTINGS'; settings: Partial<McpAutomationSettings> }
+  | { type: 'MCP_PAIR'; code: string }
+  | { type: 'MCP_TEST' }
+  | { type: 'MCP_DISCONNECT' }
+  | { type: 'MCP_FORGET' }
+  | { type: 'MCP_STATUS'; status: McpAutomationStatus }
   | {
       type: 'SECTION_CAPTURE_COMPLETE';
       document: Web2FigmaDocument;

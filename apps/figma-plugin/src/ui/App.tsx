@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  Bot,
   CheckCircle2,
   ClipboardPaste,
   FileUp,
@@ -14,6 +15,8 @@ import {
   XCircle,
 } from 'lucide-react';
 import { ImportArt } from './ImportArt.js';
+import { PluginBridge } from './bridge.js';
+import { ClaudePanel, useBridgeState } from './ClaudePanel.js';
 import { importDesignFromZip } from '@web2figma/asset-manager';
 import {
   APP_NAME,
@@ -87,6 +90,15 @@ export function App() {
     return () => observer.disconnect();
   }, []);
 
+  // The Claude bridge lives for the whole plugin session, whichever view is shown.
+  const bridge = useMemo(() => new PluginBridge(), []);
+  const bridgeState = useBridgeState(bridge);
+  const [showClaude, setShowClaude] = useState(false);
+  useEffect(() => {
+    void bridge.init();
+    return () => bridge.dispose();
+  }, [bridge]);
+
   const [tab, setTab] = useState<'file' | 'paste'>('file');
   const [dragOver, setDragOver] = useState(false);
   const [pastedJson, setPastedJson] = useState('');
@@ -106,6 +118,8 @@ export function App() {
     const onMessage = (event: MessageEvent) => {
       const msg = event.data?.pluginMessage as PluginToUiMessage | undefined;
       if (!msg || typeof msg !== 'object') return;
+      // Claude imports and sandbox calls are handled by the bridge, not this view.
+      if (bridge.handlePluginMessage(msg)) return;
 
       if (msg.type === 'CANVAS_CAPTURE') {
         const file = new File([new Uint8Array(msg.bytes)], msg.name);
@@ -127,7 +141,7 @@ export function App() {
 
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, []);
+  }, [bridge]);
 
   const handleStartImport = (bundle: LoadedPackage, quick = false) => {
     setError(null);
@@ -217,6 +231,12 @@ export function App() {
           ) : (
             <span className="local"><ShieldCheck size={15} /> Local only</span>
           )}
+          <button type="button" className="theme-btn claude-btn" aria-pressed={showClaude}
+            title="Claude automation" onClick={() => setShowClaude(v => !v)}>
+            <Bot size={17} />
+            <span className={`claude-dot ${bridgeState?.state === 'connected' ? 'ok' : bridgeState?.state === 'error' || bridgeState?.state === 'disconnected' ? 'bad' : ''}`}
+              aria-label={`Claude automation: ${bridgeState?.state ?? 'loading'}`} />
+          </button>
           <button type="button" className="theme-btn"
             title={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}
             onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>
@@ -226,6 +246,10 @@ export function App() {
       </header>
 
       <main className="main">
+        {showClaude && bridgeState && (
+          <ClaudePanel bridge={bridge} state={bridgeState} onClose={() => setShowClaude(false)} />
+        )}
+        {!showClaude && (<>
         {(reading || queue.length > 0 || (dragOver && (loaded || tab === 'paste'))) && (
           <div role="status" className="alert info">
             {reading ? 'Reading capture?' : dragOver ? 'Release to import' : 'Import in progress'}
@@ -580,6 +604,7 @@ export function App() {
             </button>
           </>
         )}
+        </>)}
       </main>
     </div>
   );

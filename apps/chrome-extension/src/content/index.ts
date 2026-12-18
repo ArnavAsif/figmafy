@@ -54,6 +54,33 @@ if (!window.__WEB2FIGMA_CONTENT_LOADED__) {
       selectorOverlay.stop();
       if (activeMachine) activeMachine.cancel('Superseded by new capture.');
 
+      // MCP automation names sections with CSS selectors instead of the picker.
+      let targets: HTMLElement[] | undefined;
+      if (msg.selectors?.length) {
+        const found: HTMLElement[] = [];
+        const missing: string[] = [];
+        for (const selector of msg.selectors) {
+          let element: Element | null = null;
+          try {
+            element = document.querySelector(selector);
+          } catch {
+            missing.push(`${selector} (invalid selector)`);
+            continue;
+          }
+          if (element instanceof HTMLElement && !found.includes(element)) found.push(element);
+          else if (!element) missing.push(selector);
+        }
+        if (missing.length || !found.length) {
+          sendResponse({
+            ok: false,
+            code: 'SELECTOR_NOT_FOUND',
+            error: `No element matches: ${missing.join(', ') || msg.selectors.join(', ')}`,
+          });
+          return false;
+        }
+        targets = found;
+      }
+
       const machine = new CaptureStateMachine();
       activeMachine = machine;
 
@@ -61,12 +88,17 @@ if (!window.__WEB2FIGMA_CONTENT_LOADED__) {
         chrome.runtime.sendMessage({
           type: 'CAPTURE_PROGRESS',
           progress,
+          automationId: msg.automationId,
         } satisfies ExtensionMessage).catch(() => {});
       });
 
       executeWebsiteCapture({
-        options: msg.options,
+        options: targets
+          ? { ...msg.options, mode: targets.length > 1 ? 'multi-section' : 'selected-section' }
+          : msg.options,
         viewportOverride: msg.viewportOverride,
+        targetElement: targets?.length === 1 ? targets[0] : undefined,
+        targetElements: targets && targets.length > 1 ? targets : undefined,
         machine,
         backgroundFetcher: fetchViaBackground,
       })
