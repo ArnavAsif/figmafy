@@ -40,6 +40,7 @@ await build({
     rollupOptions: {
       input: {
         popup: path.join(rootDir, 'popup.html'),
+        offscreen: path.join(rootDir, 'offscreen.html'),
       },
       output: {
         entryFileNames: 'assets/[name].js',

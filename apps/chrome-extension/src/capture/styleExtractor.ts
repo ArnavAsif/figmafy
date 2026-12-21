@@ -9,6 +9,19 @@ import type {
   RawVisualStyles,
 } from '@web2figma/shared-schema';
 
+
+/**
+ * A CSS mask hides everything outside its painting area, the border box by
+ * default. Stripe's GDP ticker keeps the next value just below a masked 18px
+ * box. Figma has no CSS masks, so clip the frame to keep that content hidden.
+ */
+function clipsToMask(style: CSSStyleDeclaration): boolean {
+  const image = style.getPropertyValue('mask-image') || style.getPropertyValue('-webkit-mask-image');
+  if (!image || image === 'none') return false;
+  const clip = style.getPropertyValue('mask-clip') || style.getPropertyValue('-webkit-mask-clip');
+  return !/no-clip/.test(clip);
+}
+
 export class ComputedStyleCache {
   private readonly cache = new WeakMap<Element, CSSStyleDeclaration>();
 
@@ -234,8 +247,8 @@ export function extractVisualStyles(
     boxShadow: style.boxShadow || 'none',
     textShadow: style.textShadow || 'none',
     outline: style.outline || 'none',
-    overflowX: style.overflowX || style.overflow || 'visible',
-    overflowY: style.overflowY || style.overflow || 'visible',
+    overflowX: clipsToMask(style) ? 'hidden' : style.overflowX || style.overflow || 'visible',
+    overflowY: clipsToMask(style) ? 'hidden' : style.overflowY || style.overflow || 'visible',
     visibility: style.visibility || 'visible',
     mixBlendMode: style.mixBlendMode || 'normal',
     isolation: style.isolation || 'auto',
@@ -300,12 +313,27 @@ export function extractLayoutStyles(style: CSSStyleDeclaration, tagName?: string
  */
 export function parsePseudoContent(rawContent: string | undefined): string | null {
   if (!rawContent || rawContent === 'none' || rawContent === 'normal') return null;
-  const trimmed = rawContent.trim();
-  if (
-    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-    (trimmed.startsWith("'") && trimmed.endsWith("'"))
-  ) {
-    return trimmed.slice(1, -1);
+  // A computed value is one or more quoted strings, optionally followed by
+  // "/ alt text" for screen readers (Apple: `"\f301" / ""`). Only the part
+  // before the slash is drawn.
+  let text = '';
+  let strings = 0;
+  for (let i = 0; i < rawContent.length; i++) {
+    const ch = rawContent[i]!;
+    if (/\s/.test(ch)) continue;
+    if (ch === '/') break;
+    if (ch !== '"' && ch !== "'") return null;
+    let j = i + 1;
+    let value = '';
+    while (j < rawContent.length && rawContent[j] !== ch) {
+      if (rawContent[j] === '\\' && j + 1 < rawContent.length) j++;
+      value += rawContent[j];
+      j++;
+    }
+    if (j >= rawContent.length) return null;
+    text += value;
+    strings++;
+    i = j;
   }
-  return null;
+  return strings ? text : null;
 }

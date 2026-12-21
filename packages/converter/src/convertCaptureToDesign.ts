@@ -957,8 +957,13 @@ function convertRawNode(
         labelX = round2(raw.typography.measuredTextOffsetX);
       }
       labelY = round2(raw.typography.measuredTextOffsetY);
-    } else if (shouldVertCenter && innerHeight > effectiveLineH + 2) {
-      labelY = round2(layout.padding.top + (innerHeight - effectiveLineH) / 2);
+    } else {
+      // Center the label's own lines, not a single line, in the box.
+      const lineCount = Math.max(1, raw.typography.measuredLineCount ?? cleanLabel.split('\n').length);
+      const textHeight = effectiveLineH * lineCount;
+      if (shouldVertCenter && innerHeight > textHeight + 2) {
+        labelY = round2(layout.padding.top + (innerHeight - textHeight) / 2);
+      }
     }
 
     const synthesizedLabel: DesignNode = {

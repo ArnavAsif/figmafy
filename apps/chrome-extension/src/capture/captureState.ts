@@ -31,7 +31,25 @@ const SCROLL_REVEAL_SELECTOR = [
   '[data-sal]',
   '[data-scroll-reveal]',
   '[data-framer-appear-id]',
+  '[data-reveal]',
+  '[data-animate]',
+  '[data-animation]',
+  '.reveal',
 ].join(', ');
+
+// Script-driven entrances (GSAP, AOS, Framer, Docker's scroll handler) start
+// below and slightly smaller, then come to rest at identity. Chrome pauses the
+// scripts of a covered window, so the sweep may never see them move.
+export function entersFromBelow(transform: string): boolean {
+  let m: DOMMatrixReadOnly;
+  try {
+    m = new DOMMatrixReadOnly(transform);
+  } catch {
+    return false;
+  }
+  return Math.abs(m.e) < 0.5 && Math.abs(m.b) < 1e-3 && Math.abs(m.c) < 1e-3 && m.f >= 0 && m.f <= 300 && m.a >= 0.8 && m.a <= 1 && Math.abs(m.a - m.d) < 1e-3 &&
+    (m.f > 0.5 || m.a < 0.999);
+}
 
 const GENUINELY_HIDDEN_ANCESTOR_SELECTOR = [
   '[hidden]',
@@ -79,6 +97,101 @@ function isInsideGenuinelyHiddenContext(el: Element): boolean {
   return false;
 }
 
+/**
+ * Puts scroll-linked elements back in the settled pose recorded during the
+ * sweep when the return to the top moved them away from it again.
+ */
+export function settleScrollTransforms<T extends { vertical: boolean; initial?: string }>(
+  poses: ReadonlyMap<HTMLElement, T>,
+  deviationOf: (transform: string) => number | null,
+  settled: (pose: T) => { value: string; deviation: number },
+): () => void {
+  const restores: Array<() => void> = [];
+  for (const [el, recorded] of poses) {
+    if (!el.isConnected || el.closest('[aria-roledescription="slide"], [inert]')) continue;
+    const current = getComputedStyle(el).transform;
+    let target: string | undefined;
+    if (recorded.initial !== undefined) {
+      // On the first screen: the pose before the sweep is what the visitor sees.
+      // A paused page can leave it where the sweep ended (Docker's hero copy -48px).
+      if (current !== recorded.initial) target = recorded.initial;
+    } else if (recorded.vertical) {
+      const pose = settled(recorded);
+      const now = deviationOf(current);
+      if (now !== null && now > pose.deviation + 0.5) target = pose.value;
+    }
+    if (target === undefined) continue;
+    const old = el.style.getPropertyValue('transform');
+    const priority = el.style.getPropertyPriority('transform');
+    restores.push(() => el.style.setProperty('transform', old, priority));
+    el.style.setProperty('transform', target, 'important');
+  }
+  return () => restores.forEach(restore => restore());
+}
+
+const PINNED_ATTRIBUTE = /^(class|data-(?!web2figma)[\w-]+)$/;
+
+export interface PinnedSnapshot {
+  elements: Array<{ el: Element; attributes: Map<string, string | null> }>;
+}
+
+/**
+ * Fixed and sticky bars (headers, nav) change their class or data-* state as
+ * the page scrolls under them (Docker's header turns blue over a blue
+ * section). Record that state on the first screen, before the sweep.
+ */
+export function snapshotPinnedState(): PinnedSnapshot {
+  const elements: PinnedSnapshot['elements'] = [];
+  try {
+    const roots: Element[] = [];
+    const viewportH = window.innerHeight;
+    for (const el of Array.from(document.body?.querySelectorAll('*') ?? []).slice(0, 20_000)) {
+      if (roots.some(root => root.contains(el))) continue;
+      const position = getComputedStyle(el).position;
+      if (position !== 'fixed' && position !== 'sticky') continue;
+      const r = el.getBoundingClientRect();
+      if (r.bottom <= 0 || r.top >= viewportH || r.width < 120 || r.height < 16) continue;
+      roots.push(el);
+      if (roots.length >= 6) break;
+    }
+    for (const root of roots) {
+      for (const el of [root, ...Array.from(root.querySelectorAll('*')).slice(0, 400)]) {
+        const attributes = new Map<string, string | null>();
+        for (const attr of Array.from(el.attributes)) {
+          if (PINNED_ATTRIBUTE.test(attr.name)) attributes.set(attr.name, attr.value);
+        }
+        if (!attributes.has('class')) attributes.set('class', null);
+        elements.push({ el, attributes });
+      }
+    }
+  } catch {
+    // Best-effort snapshot
+  }
+  return { elements };
+}
+
+/** Puts pinned bars back in their first-screen state; returns the undo. */
+export function restorePinnedState(snapshot: PinnedSnapshot): () => void {
+  const restores: Array<() => void> = [];
+  const set = (el: Element, name: string, value: string | null) => {
+    if (value === null) el.removeAttribute(name);
+    else el.setAttribute(name, value);
+  };
+  for (const { el, attributes } of snapshot.elements) {
+    if (!el.isConnected) continue;
+    const names = new Set([...attributes.keys(),
+      ...Array.from(el.attributes).map(a => a.name).filter(n => PINNED_ATTRIBUTE.test(n))]);
+    for (const name of names) {
+      const before = attributes.get(name) ?? null;
+      const now = el.getAttribute(name);
+      if (before === now) continue;
+      set(el, name, before);
+      restores.push(() => set(el, name, now));
+    }
+  }
+  return () => restores.reverse().forEach(restore => restore());
+}
+
 // Scroll handlers can replace even inline !important styles after the sweep.
 // Recover the visible pose only for observed elements that faded out again.
 export function recoverScrollPoses(poses: ReadonlyMap<HTMLElement, string>): () => void {
@@ -106,12 +219,15 @@ export function lockScrollRevealedElements(
   revealedDuringScroll?: ReadonlySet<HTMLElement>,
 ): () => void {
   const saved: SavedInlineRevealStyle[] = [];
+  const transforms: Array<() => void> = [];
   const locked = new Set<HTMLElement>();
 
   const lockEl = (el: HTMLElement): void => {
     if (locked.has(el)) return;
     if (isInsideGenuinelyHiddenContext(el)) return;
     locked.add(el);
+    const before = window.getComputedStyle(el);
+    const wasHidden = parseFloat(before.opacity) < 0.95 || before.visibility === 'hidden';
     saved.push({
       el,
       opacity: el.style.getPropertyValue('opacity'),
@@ -121,6 +237,13 @@ export function lockScrollRevealedElements(
     });
     el.style.setProperty('opacity', '1', 'important');
     el.style.setProperty('visibility', 'visible', 'important');
+    // A hidden entrance usually also waits below its resting place.
+    if (wasHidden && entersFromBelow(before.transform)) {
+      const transform = el.style.getPropertyValue('transform');
+      const priority = el.style.getPropertyPriority('transform');
+      transforms.push(() => el.style.setProperty('transform', transform, priority));
+      el.style.setProperty('transform', 'none', 'important');
+    }
   };
 
   // 1. Lock every element observed visible while scrolled into view during full-page sweep
@@ -147,6 +270,7 @@ export function lockScrollRevealedElements(
   }
 
   return () => {
+    transforms.forEach(restore => restore());
     for (const item of saved) {
       try {
         if (item.opacity) {

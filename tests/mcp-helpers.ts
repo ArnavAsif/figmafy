@@ -5,6 +5,7 @@ import { WebSocket } from 'ws';
 import { importDesignFromZip, base64ToUint8Array } from '@web2figma/asset-manager';
 import {
   BRIDGE_PROTOCOL_VERSION,
+  ChunkAssembler,
   chunkPayload,
   parseBridgeMessage,
   type BridgeClientInfo,
@@ -121,12 +122,23 @@ export interface FakeExtensionBehaviour {
 export function actAsExtension(c: FakeComponent, behaviour: FakeExtensionBehaviour = {}) {
   const calls: Array<{ id: string; params: Record<string, unknown> }> = [];
   const cancelled: string[] = [];
+  const copies: string[] = [];
+  const incoming = new ChunkAssembler(64 * 1024 * 1024);
   c.ws.on('message', data => {
     const msg = parseBridgeMessage(data.toString());
     if (!msg) return;
     if (msg.type === 'cancel') cancelled.push(msg.id);
+    if (msg.type === 'chunk') incoming.push(msg);
     if (msg.type !== 'req') return;
     const params = (msg.params ?? {}) as Record<string, unknown>;
+    if (msg.method === 'copyToClipboard') {
+      const doc = msg.transfer ? incoming.take(msg.transfer) : undefined;
+      if (doc) copies.push(doc);
+      c.send(doc
+        ? { type: 'res', id: msg.id, ok: true, result: { missing: 0, rasterized: 1, bytes: doc.length } }
+        : { type: 'res', id: msg.id, ok: false, error: { code: 'BAD_REQUEST', message: 'No design.' } });
+      return;
+    }
     if (msg.method !== 'capture') {
       c.send({ type: 'res', id: msg.id, ok: true, result: [{ tabId: 1, title: 'Example', url: 'https://example.com/' }] });
       return;
@@ -154,7 +166,7 @@ export function actAsExtension(c: FakeComponent, behaviour: FakeExtensionBehavio
       }, JSON.stringify(doc));
     }, behaviour.delayMs ?? 5);
   });
-  return { calls, cancelled };
+  return { calls, cancelled, copies };
 }
 
 /** Behaves like the plugin UI bridge: imports idempotently and verifies frames. */

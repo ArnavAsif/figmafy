@@ -21,17 +21,24 @@ import {
   pausePageAnimations,
   hideCaptureWidgets,
   recoverScrollPoses,
+  settleScrollTransforms,
+  restorePinnedState,
+  type PinnedSnapshot,
   activateOptionalFonts,
   waitForFontsAndImages,
   waitForInteractiveStateDelay,
   waitForLayoutStabilization,
 } from './captureState.js';
 import { traverseDomTree } from './domTraversal.js';
+import { bakeMaskIcons } from './maskIcons.js';
 import {
   captureCurrentPageState,
   getFullPageDimensions,
   prepareFullPageForCapture,
   restorePageState,
+  settledScrollPose,
+  transformDeviation,
+  type ScrollTransform,
 } from './fullPageCapture.js';
 import type { CaptureStateMachine } from './stateMachine.js';
 
@@ -65,6 +72,8 @@ export async function executeWebsiteCapture(
   const savedState = captureCurrentPageState();
   let restoreAnimations: (() => void) | null = null;
   let poses: Map<HTMLElement, string> | undefined;
+  let scrollPoses: Map<HTMLElement, ScrollTransform> | undefined;
+  let pinnedState: PinnedSnapshot | undefined;
   let canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement> | undefined;
   let restorePoses: (() => void) | undefined;
   let restoreLazyImages: (() => void) | null = null;
@@ -144,6 +153,8 @@ export async function executeWebsiteCapture(
       restoreLazyImages = prep.restoreLazyImages;
       canvasFrames = prep.canvasFrames;
       if (useStableMode) poses = prep.visibleTransforms;
+      scrollPoses = prep.scrollTransforms;
+      pinnedState = prep.pinned;
     }
 
     if (useStableMode && !restoreAnimations) {
@@ -158,7 +169,17 @@ export async function executeWebsiteCapture(
 
     // Stabilize layout via 2 requestAnimationFrame cycles so bounding rects aren't captured mid-transition
     await waitForLayoutStabilization(machine.signal, 2);
+    const restorePinned = pinnedState ? restorePinnedState(pinnedState) : undefined;
+    const restoreScrollPoses = scrollPoses ? settleScrollTransforms(scrollPoses, transformDeviation, settledScrollPose) : undefined;
     if (poses) restorePoses = recoverScrollPoses(poses);
+    if (restoreScrollPoses || restorePinned) {
+      const restoreVisible = restorePoses;
+      restorePoses = () => {
+        restoreVisible?.();
+        restoreScrollPoses?.();
+        restorePinned?.();
+      };
+    }
 
     if (multiTargets.length > 1) {
       // Multi-section capture: capture each selected section cleanly and stack with 48px spacing
@@ -315,6 +336,7 @@ export async function executeWebsiteCapture(
     if (canRecord && options.browserReference) await requestVisual('stop').catch(() => {});
     machine.throwIfCancelled();
     machine.transition('EXTRACTING_ASSETS', 68, 'Processing images, SVGs, and backgrounds...');
+    await bakeMaskIcons(combinedRoot, registry, machine.signal, backgroundFetcher);
 
     await resolvePendingAssets(
       registry,

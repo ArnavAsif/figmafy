@@ -256,10 +256,22 @@ export async function automationCapture(
     );
   }
   const started = Date.now();
-  activeCapture = { automationId: ctx.automationId };
+  const current = { automationId: ctx.automationId } as { automationId: string; tabId?: number };
+  activeCapture = current;
   progressListeners.set(ctx.automationId, ctx.onProgress);
   let windowId: number | undefined;
-  try {
+  // Chrome APIs such as executeScript can wait forever on a frozen page. A hard
+  // deadline releases the BUSY lock so one stuck page cannot block later captures.
+  const limitMs = Math.max(30_000, params.timeoutMs ?? 180_000) + LOAD_TIMEOUT_MS + 60_000;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    deadlineTimer = setTimeout(() => reject(new AutomationError('TIMEOUT', 'The capture did not finish in time. Chrome may have stopped responding on this page.')), limitMs);
+  });
+  const cancelled = new Promise<never>((_, reject) => {
+    if (ctx.signal.aborted) reject(new AutomationError('CANCELLED', 'Capture cancelled.'));
+    ctx.signal.addEventListener('abort', () => reject(new AutomationError('CANCELLED', 'Capture cancelled.')), { once: true });
+  });
+  const run = async (): Promise<{ result: BridgeCaptureResult; document: Web2FigmaDocument }> => {
     let tabId: number;
     let width: number | undefined;
     let viewport: { width: number; height: number };
@@ -271,7 +283,7 @@ export async function automationCapture(
       });
       checkUrl(tab.url ?? '');
       tabId = params.tabId;
-      activeCapture.tabId = tabId;
+      current.tabId = tabId;
       ctx.onProgress({ stage: 'WAITING_FOR_PAGE', percent: 5, message: 'Using the existing tab...' });
       await ensureContentScriptInjected(tabId);
       viewport = await measureViewport(tabId);
@@ -284,7 +296,7 @@ export async function automationCapture(
       const opened = await openSizedWindow(params.url, width, params.height ?? 900, ctx.signal);
       windowId = opened.windowId;
       tabId = opened.tabId;
-      activeCapture.tabId = tabId;
+      current.tabId = tabId;
       ctx.onProgress({ stage: 'WAITING_FOR_PAGE', percent: 5, message: 'Waiting for the page to load...' });
       const loaded = await waitForLoad(tabId, ctx.signal, Math.min(LOAD_TIMEOUT_MS, params.timeoutMs ?? LOAD_TIMEOUT_MS));
       const url = loaded.tab.url ?? '';
@@ -315,9 +327,13 @@ export async function automationCapture(
         durationMs: Date.now() - started,
       },
     };
+  };
+  try {
+    return await Promise.race([run(), deadline, cancelled]);
   } finally {
+    clearTimeout(deadlineTimer);
     progressListeners.delete(ctx.automationId);
-    activeCapture = null;
+    if (activeCapture === current) activeCapture = null;
     if (windowId !== undefined) await closeWindow(windowId);
   }
 }

@@ -94,6 +94,8 @@ export interface VisualSlice {
 
 export type ExtensionMessage =
   | VisualRequest
+  /** Background -> offscreen page: copy a design JSON as Figma paste data. */
+  | { type: 'OFFSCREEN_COPY_FIGMA'; document: string }
   | { type: 'CAPTURE_ACTIVE_FRAME' }
   | { type: 'CAPTURE_READY' }
   | { type: 'PING_CONTENT' }

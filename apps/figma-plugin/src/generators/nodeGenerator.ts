@@ -217,7 +217,9 @@ async function createTextNode(
   // CRITICAL FIX (P1-TXT-1): Determine single-line vs multi-line accurately!
   // Single-line text (button labels, nav links, badges, short headings) uses WIDTH_AND_HEIGHT
   // so Chrome-vs-Figma subpixel font metric deltas NEVER cause accidental 2-line wrapping.
-  const isSingleLine =
+  // nowrap/pre text never wraps on its own; its line breaks (<br>) stay explicit.
+  const noSoftWrap = typo?.whiteSpace === 'nowrap' || typo?.whiteSpace === 'pre';
+  const isSingleLine = noSoftWrap ||
     !content.includes('\n') &&
     (typo?.isSingleLine === true ||
       typo?.expectedLineCount === 1 ||
@@ -515,9 +517,10 @@ function positionChildInsideParent(
     const origW = childSchema.width * scale;
     const actualW = childScene.width;
     const align = childSchema.typography?.textAlignHorizontal;
-    if (align === 'CENTER' && Number.isFinite(actualW) && origW > actualW) {
+    // Also when Figma's font runs wider than the browser's: keep the centre or right edge.
+    if (align === 'CENTER' && Number.isFinite(actualW)) {
       targetX += (origW - actualW) / 2;
-    } else if (align === 'RIGHT' && Number.isFinite(actualW) && origW > actualW) {
+    } else if (align === 'RIGHT' && Number.isFinite(actualW)) {
       targetX += origW - actualW;
     }
   }

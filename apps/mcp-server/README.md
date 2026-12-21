@@ -97,6 +97,7 @@ When a job needs Figma, it waits in the `WAITING_FOR_FIGMA` state and tells Clau
 | `capture_batch` | Capture up to 25 URLs |
 | `capture_and_import` | Capture and import in one job |
 | `import_to_figma` | Import earlier captures |
+| `copy_to_figma_clipboard` | Copy a capture in Figma's paste format; the user pastes with Ctrl+V and website font names are kept |
 | `get_active_figma_file`, `connect_figma_file` | See or choose the Figma file |
 | `list_figma_pages`, `create_figma_page` | Read or add pages |
 | `get_figma_file_link` | Link to imported frames (when available) |

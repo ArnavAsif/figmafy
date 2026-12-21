@@ -195,7 +195,16 @@ export function mapTypography(
       : 'NORMAL';
 
   const wordSpacingPx = parsePxOrEm(raw.wordSpacing, fontSize);
-  const paragraphIndentPx = parsePxOrEm(raw.textIndent, fontSize);
+  let paragraphIndentPx = parsePxOrEm(raw.textIndent, fontSize);
+  // Inline text that continues a line started by a sibling (Stripe: an inline
+  // <h2> followed by an inline <p>) starts mid-line while its later lines
+  // start at the box edge. Keep that first-line offset as an indent.
+  const lines = raw.measuredLines;
+  const firstX = lines?.[0]?.x ?? 0;
+  if (paragraphIndentPx === 0 && lines && lines.length > 1 && firstX >= 4 &&
+      lines.slice(1).every((line) => Math.abs(line.x ?? 0) < 2) && mapTextAlign(raw.textAlign) === 'LEFT') {
+    paragraphIndentPx = Number(firstX.toFixed(2));
+  }
   const textAlignVertical = mapVerticalAlign(raw.verticalAlign);
   const whiteSpace = (raw.whiteSpace || 'normal').trim().toLowerCase();
 
