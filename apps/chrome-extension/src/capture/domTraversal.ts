@@ -15,9 +15,11 @@ import {
   extractImageElement,
   extractInlineSvg,
   extractVideoPosterElement,
+  isBlankCanvas,
 } from '../assets/mediaExtractor.js';
 import type { CaptureStateMachine } from './stateMachine.js';
 import { readMaskIcon } from './maskIcons.js';
+import { svgNeedsPixels } from './svgPixels.js';
 import {
   ComputedStyleCache,
   extractGeometry,
@@ -37,6 +39,8 @@ import {
 export interface TraversalResult {
   root: RawElementNode;
   embeds: Map<HTMLIFrameElement, RawElementNode>;
+  /** Inline SVGs that Figma cannot draw from markup (masks, filters, HTML). */
+  pixelSvgs: Map<SVGSVGElement, RawElementNode>;
   stats: CaptureStats;
   fontsDetected: string[];
 }
@@ -85,6 +89,37 @@ function textScale(style: CSSStyleDeclaration) {
     if (x === y) scale *= Math.abs(x!);
   }
   return scale > 0 && Number.isFinite(scale) ? scale : 1;
+}
+
+/**
+ * How a pseudo-element's own transform paints its box: scale about the
+ * transform origin, then translate. Hover effects keep a line or badge at
+ * `scaleX(0)` (or `scale: 0`) until hovered; such a box paints nothing.
+ */
+export function pseudoPaint(style: Pick<CSSStyleDeclaration, 'transform' | 'transformOrigin' | 'scale' | 'translate'>) {
+  let sx = 1, sy = 1, tx = 0, ty = 0, turned = false;
+  const t = style.transform ?? 'none';
+  const m = /^matrix(3d)?\(([^)]*)\)$/.exec(t.trim());
+  if (m) {
+    const v = m[2]!.split(',').map(Number);
+    const [a, b, c, d, e, f] = m[1] ? [v[0], v[1], v[4], v[5], v[12], v[13]] : v;
+    if (Math.abs(a! * d! - b! * c!) < 1e-4) return { hidden: true, sx: 0, sy: 0, tx: 0, ty: 0, ox: 0, oy: 0, turned };
+    turned = Math.abs(b!) > 1e-3 || Math.abs(c!) > 1e-3;
+    if (!turned) { sx = a!; sy = d!; }
+    tx = e ?? 0; ty = f ?? 0;
+  }
+  if (style.scale && style.scale !== 'none') {
+    const [x, y = x] = style.scale.split(/\s+/).map(v => v.endsWith('%') ? parseFloat(v) / 100 : Number(v));
+    sx *= x ?? 1; sy *= y ?? 1;
+  }
+  if (style.translate && style.translate !== 'none') {
+    const [x = '0', y = '0'] = style.translate.split(/\s+/);
+    if (x.endsWith('px')) tx += parseFloat(x);
+    if (y.endsWith('px')) ty += parseFloat(y);
+  }
+  const [ox = 0, oy = 0] = (style.transformOrigin ?? '').split(/\s+/).map(v => parseFloat(v) || 0);
+  const hidden = !(Math.abs(sx) > 0.01 && Math.abs(sy) > 0.01);
+  return { hidden, sx: Math.abs(sx), sy: Math.abs(sy), tx, ty, ox, oy, turned };
 }
 
 function getDirectTextNodes(el: Element): Text[] {
@@ -294,6 +329,130 @@ function extractVisibleInteractiveText(
   return parts.join(' ').replace(/\s+/g, ' ').trim();
 }
 
+let measureCanvas: CanvasRenderingContext2D | null | undefined;
+
+/** Width of pseudo-element text in its own font. */
+function measurePseudoText(text: string, style: CSSStyleDeclaration): number | undefined {
+  measureCanvas ??= document.createElement('canvas').getContext('2d');
+  if (!measureCanvas) return undefined;
+  measureCanvas.font = `${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+  const spacing = px(style.letterSpacing) * [...text].length;
+  const width = measureCanvas.measureText(text).width + spacing;
+  return width > 0 ? width : undefined;
+}
+
+const ROMAN: Array<[number, string]> = [[1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
+  [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']];
+
+function alpha(n: number): string {
+  let out = '';
+  for (let v = n; v > 0; v = Math.floor((v - 1) / 26)) out = String.fromCharCode(97 + ((v - 1) % 26)) + out;
+  return out;
+}
+
+/** The list item's number, as CSS counts it (start, reversed and value). */
+function listOrdinal(li: Element): number {
+  const list = li.parentElement;
+  const items = list ? Array.from(list.children).filter(c => getComputedStyle(c).display === 'list-item') : [li];
+  const reversed = list?.localName === 'ol' && list.hasAttribute('reversed');
+  const startAttr = list?.localName === 'ol' ? Number(list.getAttribute('start')) : NaN;
+  let n = Number.isFinite(startAttr) && list?.hasAttribute('start') ? startAttr : reversed ? items.length : 1;
+  for (const item of items) {
+    const value = Number(item.getAttribute('value'));
+    if (item.hasAttribute('value') && Number.isFinite(value)) n = value;
+    if (item === li) return n;
+    n += reversed ? -1 : 1;
+  }
+  return n;
+}
+
+/** Marker text for a list-style-type, with its trailing separator. */
+export function listMarkerText(type: string, ordinal: number): string | undefined {
+  const t = type.trim().toLowerCase();
+  if (!t || t === 'none') return undefined;
+  if (/^["']/.test(t)) return parsePseudoContent(type) ?? undefined;
+  switch (t) {
+    case 'disc': return '\u2022 ';
+    case 'circle': return '\u25e6 ';
+    case 'square': return '\u25aa ';
+    case 'disclosure-closed': return '\u25b8 ';
+    case 'disclosure-open': return '\u25be ';
+    case 'decimal-leading-zero': return `${ordinal < 10 && ordinal >= 0 ? '0' : ''}${ordinal}. `;
+    case 'lower-alpha': case 'lower-latin': return `${alpha(ordinal)}. `;
+    case 'upper-alpha': case 'upper-latin': return `${alpha(ordinal).toUpperCase()}. `;
+    case 'lower-roman': case 'upper-roman': {
+      let v = ordinal;
+      let out = '';
+      for (const [value, letters] of ROMAN) while (v >= value) { out += letters; v -= value; }
+      return `${t === 'upper-roman' ? out.toUpperCase() : out}. `;
+    }
+    default: return `${ordinal}. `;
+  }
+}
+
+/**
+ * The bullet or number of a `display: list-item` element. Browsers paint it
+ * outside the box by default, so it is not part of any text range.
+ */
+function createMarkerNode(el: Element, parentId: string, rect: DOMRect, style: CSSStyleDeclaration,
+  styleCache: ComputedStyleCache, scrollX: number, scrollY: number, detectedFonts: Set<string>): RawElementNode | null {
+  if (style.display !== 'list-item' || (style.listStyleImage && style.listStyleImage !== 'none')) return null;
+  const mStyle = styleCache.getPseudo(el, '::marker') ?? style;
+  const content = mStyle.content && mStyle.content !== 'normal' ? parsePseudoContent(mStyle.content) : undefined;
+  const text = content ?? listMarkerText(style.listStyleType, listOrdinal(el));
+  if (!text?.trim()) return null;
+  const width = measurePseudoText(text, mStyle) ?? px(mStyle.fontSize) * 0.6 * text.length;
+  const contentLeft = rect.left + px(style.borderLeftWidth) + px(style.paddingLeft);
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  const first = Array.from(range.getClientRects()).find(r => r.width > 0 && r.height > 0);
+  const lineHeight = parseFloat(mStyle.lineHeight) || px(mStyle.fontSize) * 1.2;
+  const top = first ? first.top + (first.height - lineHeight) / 2 : rect.top + px(style.paddingTop) + px(style.borderTopWidth);
+  const left = style.listStylePosition === 'inside' ? contentLeft : contentLeft - width;
+  const box = new DOMRect(left, top, width, lineHeight);
+  return {
+    id: `${parentId}-marker`,
+    tag: el.tagName.toLowerCase(),
+    classNames: [],
+    isPseudo: 'marker',
+    isTextLeaf: true,
+    text: sanitizeText(text.trimEnd()),
+    // Out of flow, so a flex or grid list does not lay it out as an item.
+    geometry: { ...extractGeometry(box, mStyle, scrollX, scrollY), position: 'absolute' },
+    typography: { ...extractTypography(mStyle, detectedFonts), whiteSpace: 'nowrap' },
+    visual: { ...extractVisualStyles(style), backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none',
+      boxShadow: 'none', opacity: 1,
+      borderTop: { width: 0, style: 'none', color: 'transparent' },
+      borderRight: { width: 0, style: 'none', color: 'transparent' },
+      borderBottom: { width: 0, style: 'none', color: 'transparent' },
+      borderLeft: { width: 0, style: 'none', color: 'transparent' } },
+    layout: { ...extractLayoutStyles(mStyle), display: 'inline' },
+    children: [],
+  };
+}
+
+/** The rect of the first or last rendered character of an element's text. */
+function textEdge(el: Element, side: 'before' | 'after'): DOMRect | undefined {
+  const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let first: Text | undefined;
+  let last: Text | undefined;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!(node as Text).data.trim()) continue;
+    first ??= node as Text;
+    last = node as Text;
+  }
+  const node = side === 'before' ? first : last;
+  if (!node) return undefined;
+  const data = node.data;
+  const index = side === 'before' ? data.length - data.trimStart().length : data.trimEnd().length - 1;
+  if (index < 0) return undefined;
+  const range = document.createRange();
+  range.setStart(node, index);
+  range.setEnd(node, index + 1);
+  const rect = range.getClientRects()[0];
+  return rect && rect.height > 0 ? rect : undefined;
+}
+
 function createPseudoNode(
   el: Element,
   pseudo: 'before' | 'after',
@@ -309,7 +468,21 @@ function createPseudoNode(
 ): RawElementNode | null {
   const pStyle = styleCache.getPseudo(el, pseudo === 'before' ? '::before' : '::after');
   if (!pStyle || pStyle.display === 'none') return null;
-  const contentText = parsePseudoContent(pStyle.content);
+  // A hover underline or badge waits unpainted: hidden, transparent or
+  // scaled to nothing. Drawing it shows every hover state at once.
+  if (pStyle.visibility === 'hidden' || pStyle.visibility === 'collapse') return null;
+  if (parseFloat(pStyle.opacity) <= 0.001) return null;
+  const paint = pseudoPaint(pStyle);
+  if (paint.hidden) return null;
+  // Native <q> marks: count the quotes ancestors opened. ::after closes the
+  // quote this element opened.
+  let quoteDepth = pseudo === 'after' ? 1 : 0;
+  for (let up = el.parentElement; up; up = up.parentElement) if (up.localName === 'q') quoteDepth++;
+  const contentText = parsePseudoContent(pStyle.content, {
+    quotes: pStyle.quotes, depth: quoteDepth,
+    lang: (el.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang || 'en'),
+    attr: name => el.getAttribute(name),
+  });
   if (contentText === null) return null;
 
   const width = px(pStyle.width);
@@ -334,16 +507,27 @@ function createPseudoNode(
 
   const boxW = Math.max(width, bLeftW + bRightW);
   const boxH = Math.max(height, bTopW + bBottomW);
-  if (!contentText.trim() && boxW < 1 && boxH < 1) return null;
+  // An empty box needs area to paint: a line grown with `width: 0 -> 100%`
+  // on hover has none until then. An inline box reports no width.
+  const sized = !/inline$/.test(pStyle.display) || /inline-/.test(pStyle.display);
+  if (!contentText.trim() && (boxW < 0.5 || boxH < 0.5) && (sized || (boxW < 1 && boxH < 1))) return null;
 
-  const resolvedW = boxW || Math.max(8, contentText.length * (px(pStyle.fontSize) * 0.6));
+  const textWidth = contentText.trim() ? measurePseudoText(contentText, pStyle) : undefined;
+  const resolvedW = boxW || textWidth || Math.max(8, contentText.length * (px(pStyle.fontSize) * 0.6));
   const resolvedH = boxH || Math.max(8, px(pStyle.fontSize) * 1.2);
   const pPos = (pStyle.position || 'static').toLowerCase();
 
   let leftCoord = parentRect.left;
   let topCoord = parentRect.top;
+  // An inline quote mark or icon flows with the element's text: before its
+  // first character or after its last, on that character's line.
+  const flowEdge = pPos !== 'absolute' && pPos !== 'fixed' && pStyle.display === 'inline' &&
+    !/flex|grid/.test(parentStyle.display) ? textEdge(el, pseudo) : undefined;
 
-  if (pPos === 'absolute' || pPos === 'fixed') {
+  if (flowEdge) {
+    leftCoord = pseudo === 'after' ? flowEdge.right : flowEdge.left - resolvedW;
+    topCoord = flowEdge.top + (flowEdge.height - resolvedH) / 2;
+  } else if (pPos === 'absolute' || pPos === 'fixed') {
     const leftRaw = pStyle.left;
     const rightRaw = pStyle.right;
     const topRaw = pStyle.top;
@@ -390,7 +574,14 @@ function createPseudoNode(
     }
   }
 
-  const pseudoRect = new DOMRect(leftCoord, topCoord, resolvedW, resolvedH);
+  // Apply the pseudo-element's own scale and translate (not a rotation).
+  const paintW = paint.turned ? resolvedW : resolvedW * paint.sx;
+  const paintH = paint.turned ? resolvedH : resolvedH * paint.sy;
+  if (!paint.turned) {
+    leftCoord += paint.ox * (1 - paint.sx) + paint.tx;
+    topCoord += paint.oy * (1 - paint.sy) + paint.ty;
+  }
+  const pseudoRect = new DOMRect(leftCoord, topCoord, paintW, paintH);
 
   let backgroundAssetId: string | undefined;
   if (options.includeBackgroundImages && hasBgImg) {
@@ -431,6 +622,8 @@ export async function traverseDomTree(
   const styleCache = new ComputedStyleCache();
   const detectedFonts = new Set<string>();
   const embeds = new Map<HTMLIFrameElement, RawElementNode>();
+  const pixelSvgs = new Map<SVGSVGElement, RawElementNode>();
+  const markers = new WeakMap<RawElementNode, RawElementNode>();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
   // Every rect is converted to page coordinates with this one scroll offset.
@@ -596,8 +789,21 @@ export async function traverseDomTree(
       imageNodes += 1;
     } else if (tag === 'canvas' && options.includeImages) {
       const canvas = el as HTMLCanvasElement;
-      media = extractCanvasElement(canvasFrames?.get(canvas) ?? canvas, registry);
-      if (media) imageNodes += 1;
+      const source = canvasFrames?.get(canvas) ?? canvas;
+      // An empty readback of a canvas the visitor sees painted is a failed
+      // capture, not a transparent picture. Keep the layer empty and say so.
+      const blankWhileShown = rect.width >= 40 && rect.height >= 40 && isBlankCanvas(source) &&
+        style.visibility === 'visible';
+      if (blankWhileShown && !canvasFrames?.has(canvas)) {
+        unsupportedElements += 1;
+        warnings.push({
+          code: 'BLANK_CANVAS', nodeId: id,
+          message: `A ${Math.round(rect.width)}x${Math.round(rect.height)} canvas read back empty. It may draw with WebGL and clear after painting; its artwork is missing.`,
+        });
+      } else {
+        media = extractCanvasElement(source, registry);
+        if (media) imageNodes += 1;
+      }
     } else if (tag === 'video' && options.includeImages && options.captureVideoPosters !== false) {
       media = extractVideoPosterElement(el as HTMLVideoElement, style, registry);
       if (media) {
@@ -622,6 +828,7 @@ export async function traverseDomTree(
     // Form control values & placeholders
     let inputType: string | undefined;
     let placeholder: string | undefined;
+    let placeholderStyle: RawElementNode['placeholderStyle'];
     let directFormText: string | undefined;
     if (tag === 'input') {
       const inp = el as HTMLInputElement;
@@ -640,7 +847,21 @@ export async function traverseDomTree(
       const ta = el as HTMLTextAreaElement;
       placeholder = ta.placeholder || undefined;
       if (ta.value) directFormText = sanitizeText(ta.value);
-    } else if (tag === 'select') {
+    }
+    if (placeholder) {
+      // Chrome draws a placeholder only while the field is empty, in its own
+      // ::placeholder style. Sites often hide it (opacity 0, transparent) and
+      // show a floating <label> instead; drawing it anyway doubles the text.
+      const shown = el.matches(':placeholder-shown');
+      const own = shown ? getComputedStyle(el, '::placeholder') : undefined;
+      const opacity = own ? parseFloat(own.opacity) : 0;
+      if (!own || !(opacity > 0.01) || /^(transparent|rgba\([^)]*,\s*0\)|.*\/\s*0%?\))$/i.test(own.color.trim())) {
+        placeholder = undefined;
+      } else {
+        placeholderStyle = { color: own.color, opacity: Math.min(1, opacity) };
+      }
+    }
+    if (tag === 'select') {
       const sel = el as HTMLSelectElement;
       const selectedOpt = sel.options[sel.selectedIndex];
       if (selectedOpt?.text) directFormText = sanitizeText(selectedOpt.text);
@@ -746,6 +967,10 @@ export async function traverseDomTree(
             const childRaw = await walk(childNode as Element, depth + 1, false, scale);
             if (childRaw) {
               if (inline) childRaw.spaceBefore = spaceBefore;
+              // A list bullet paints outside its item. It sits beside the
+              // item, so the item's own text can still merge into one layer.
+              const marker = markers.get(childRaw);
+              if (marker) children.push(marker);
               children.push(childRaw);
             }
           } else if (childNode.nodeType === Node.TEXT_NODE) {
@@ -878,6 +1103,7 @@ export async function traverseDomTree(
       href: anchorHref,
       inputType,
       placeholder,
+      ...(placeholderStyle ? { placeholderStyle } : {}),
       ariaLabel: el.getAttribute('aria-label') || undefined,
       text: directText,
       ...(visibleTextSnapshot ? { visibleTextSnapshot } : {}),
@@ -895,6 +1121,15 @@ export async function traverseDomTree(
     if (tag === 'iframe' && options.includeImages && rect.width >= 160 && rect.height >= 24 &&
         rect.right > 0 && rect.left < viewportW && rect.bottom > 0) {
       embeds.set(el as HTMLIFrameElement, node);
+    }
+    const marker = isRoot ? null : createMarkerNode(el, id, rect, style, styleCache, scrollX, scrollY, detectedFonts);
+    if (marker) {
+      markers.set(node, marker);
+      textNodes += 1;
+    }
+    if (tag === 'svg' && media?.kind === 'svg' && rect.width >= 16 && rect.height >= 16 &&
+        svgNeedsPixels(el as SVGSVGElement)) {
+      pixelSvgs.set(el as SVGSVGElement, node);
     }
     return node;
   };
@@ -923,6 +1158,7 @@ export async function traverseDomTree(
   return {
     root: rootNode,
     embeds,
+    pixelSvgs,
     fontsDetected: Array.from(detectedFonts),
     stats: {
       totalElements: nodeCounter,

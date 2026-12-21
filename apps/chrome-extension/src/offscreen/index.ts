@@ -26,9 +26,9 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
   if (msg?.type !== 'OFFSCREEN_COPY_FIGMA' || sender.id !== chrome.runtime.id) return false;
   (async () => {
     const doc = JSON.parse(msg.document) as Web2FigmaDocument;
-    const { html, missing, rasterized } = await figmaClipboard(doc);
+    const { html, missing, rasterized, text } = await figmaClipboard(doc);
     if (!copyHtml(html)) throw new Error('Chrome did not allow the clipboard write.');
-    return { missing, rasterized, bytes: html.length };
+    return { missing, rasterized, bytes: html.length, text };
   })()
     .then(result => sendResponse({ ok: true, result }))
     .catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : String(error) }));

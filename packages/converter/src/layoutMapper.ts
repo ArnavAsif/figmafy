@@ -341,8 +341,15 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
     const axis: LayoutMode = isColumn ? 'VERTICAL' : 'HORIZONTAL';
     // A lone button cannot wrap. Verify its position even on flex-wrap: wrap
     // containers, where an auto margin can push it to the far edge.
+    // Wrap only when the browser actually broke the items into several lines.
+    // A one-line row with wrap enabled must not wrap in Figma, where a
+    // slightly wider fallback font would push the last item to a new line
+    // (Docker's "30M+" counters and download buttons).
+    const flowChildren = raw.children.filter(isFlowChild);
     const isWrapped = raw.layout.flexWrap.toLowerCase().trim() === 'wrap' &&
-      raw.children.filter(isFlowChild).length > 1;
+      flowChildren.length > 1 && flowChildren.some((a) => flowChildren.some((b) => isColumn
+        ? a.geometry.x >= b.geometry.x + b.geometry.width - 0.5
+        : a.geometry.y >= b.geometry.y + b.geometry.height - 0.5));
 
     if (!options.generateAutoLayoutHints) {
       return {

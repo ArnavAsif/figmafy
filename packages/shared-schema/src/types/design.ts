@@ -195,7 +195,7 @@ export interface NodeMetadata {
   naturalHeight?: number;
   isButton?: boolean;
   isLink?: boolean;
-  isPseudo?: 'before' | 'after';
+  isPseudo?: 'before' | 'after' | 'marker';
   isShadowHost?: boolean;
   positionMode?: 'STATIC' | 'RELATIVE' | 'ABSOLUTE' | 'FIXED' | 'STICKY';
   zIndex?: number;

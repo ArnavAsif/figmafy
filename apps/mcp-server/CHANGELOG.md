@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.8.21
+
+- Carousels, sliders and horizontal scrollers show every card, not only those in their window. When a clipped box holds a row of cards that runs past its edges, it and every ancestor that would cut the row off stop clipping. Copies made for looping (`swiper-slide-duplicate`, `slick-cloned`, repeated cards) are left out, and cards already scrolled past on the left follow the last card. A marquee that only repeats what already shows (a scrolling wordmark or logo strip) keeps its window.
+- Videos are captured as a sharp still. A playing video is captured from its own frame instead of its poster, which is often a small thumbnail stretched over the whole hero. The capture waits for decoded data, gives an adaptive stream a moment to switch up from its low starting quality, skips a fade-in from black, then pauses the video, reads the frame and lets it play on.
+
+## 1.8.20
+
+- Hover-only decorations no longer show. A link underline or badge drawn by `::before` or `::after` and hidden until hover (`transform: scaleX(0)`, `scale: 0`, `opacity: 0`, `visibility: hidden`, or an empty box that grows on hover) is left out, so a menu no longer shows every link underlined. A shown pseudo-element now keeps its own scale and translate.
+- Form fields no longer show their placeholder twice. A placeholder the site hides (`::placeholder` with `opacity: 0` or a transparent colour, as themes do under a floating label) is left out, and one that is shown keeps its own `::placeholder` colour and opacity instead of the typed-text colour (a grey "Enter your email address" no longer comes out white).
+
+## 1.8.19
+
+- Pasted text in Arial, Helvetica, Georgia and other operating system fonts no longer comes out blank in a Figma that lacks the font (Coralcase's model labels and Shop Now). These fonts are no longer assumed to be in Figma; the text keeps its font name and gets cached glyphs.
+- One symbol without an outline (an arrow such as ➔, an emoji, an icon glyph) no longer hides the whole text layer. Only that symbol is left as an empty slot, and the copy result lists such symbols.
+- Icon fonts embedded in CSS as `data:` URLs (Judge.me rating stars) are read, so their glyphs are drawn instead of being replaced with Inter.
+- Bangla, Hindi, Arabic, Hebrew, Thai, CJK and other complex scripts keep their joined letters and vowel signs. They are left to Figma's shaper with a matching Noto font Figma serves, only for those characters; the text, links and style offsets are kept.
+- CSS `lab()`, `lch()`, `hwb()` and `color()` (display-p3, rec2020, xyz and more) are converted to sRGB. shadcn/ui buttons, borders and text in `lab(...)` colours were lost before.
+- A paragraph beside a float (a full-width infobox on a phone) is placed where its text starts, not at the top of the float.
+- List bullets and numbers (`list-style-type`, `<ol start>`, `reversed`, `<li value>`, `::marker` content) are captured as text beside each item.
+- `open-quote` and `close-quote` (native `<q>` marks, nested quotes, the `quotes` property and the page language) and `attr()` in generated content are drawn.
+- An `<svg>` with its own CSS background, border, radius or padding keeps that box around the drawing (a white circle behind a chevron).
+- A WebGL canvas that reads back empty is captured from the tab, with the content painted over it hidden for that one frame. When that is not possible the capture warns (`BLANK_CANVAS`) instead of embedding an empty picture.
+- Plugin import compares Chrome's measured line breaks with how Figma would wrap the same words. When they differ (`text-wrap: balance`, a substitute font), it keeps Chrome's breaks as soft line breaks in the same editable text, and reports the layer. Wrap reports now cover 2 lines that became 1 as well as 1 that became 2.
+
+## 1.8.18
+
+- Links no longer turn into solid boxes. A CSS gradient that the site sizes to a hover underline (`background-size: 0 1px`) used to fill the whole link and hide its text. Gradient layers now follow `background-size`, `background-position` and `background-repeat`: an empty layer is dropped, and a thin one becomes a small rectangle in place.
+- Pasted text in a system font that only one platform has (Segoe UI, Avenir, SF Pro, Helvetica Neue) stays visible on computers without that font. The text keeps its font name.
+- Motion GIF recording is now off by default. Recorded clips of videos, marquees and animations were blurred and cut where they overlay the page. Captures now give clean layers. Recording can still be turned on under Settings, Motion GIFs.
+- A video without a poster image, served from another domain, is captured as its current frame where the video server allows it. It no longer comes out as an empty box.
+- A flex row that is allowed to wrap but sits on one line in the browser (Docker's "30M+" stats, its Download and About buttons) stays on one line in Figma. A wider fallback font no longer pushes items onto a second line over the text below.
+- An inline quote mark added with `::before` or `::after` sits next to the first or last word of the text, not at the edge of the box.
+- An inline SVG that cuts text out of a shape with a mask, or that uses filters, is kept as a picture of the drawing, with the page's web font. Figma reads SVG masks differently and showed these as solid blocks (Docker's footer wordmark).
+- Values that a scroll handler writes into CSS variables (Docker's footer `--footer-p`) are captured as they were when that part of the page was in view, not as they are at the top of the page.
+
 ## 1.8.17
 
 - Sections that a scroll handler slides or scales into view (Docker) are captured in their settled position instead of overlapping the next section. The capture waits for these to stop moving, also below the fold.

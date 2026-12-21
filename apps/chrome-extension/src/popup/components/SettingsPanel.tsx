@@ -102,11 +102,10 @@ export function SettingsPanel({
           <div className="settings-title">Motion GIFs</div>
           <div className="settings-desc">Current tab only. Up to 3 clips, 4 seconds each.</div>
         </div>
-        <select className="input" aria-label="Motion GIFs" value={options.motionMode ?? 'auto'}
+        <select className="input" aria-label="Motion GIFs" value={options.motionMode === 'always' ? 'always' : 'off'}
           onChange={e => onChangeOptions({ ...options, motionMode: e.target.value as CaptureOptions['motionMode'] })}>
-          <option value="auto">Auto</option>
-          <option value="always">Always</option>
           <option value="off">Off</option>
+          <option value="always">Always</option>
         </select>
       </div>
       <label className="settings-row checkbox-item">

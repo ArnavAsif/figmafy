@@ -3,6 +3,8 @@ import type { CaptureStateMachine } from './stateMachine.js';
 import { EXTENSION_IGNORE_ATTR } from './visibility.js';
 import { captureVisibleSurfaces } from './captureEmbeds.js';
 import { entersFromBelow, snapshotPinnedState, type PinnedSnapshot } from './captureState.js';
+import { recordScrollVars, type ScrollVarPose } from './scrollVars.js';
+
 
 export interface SavedPageState {
   scrollX: number;
@@ -16,6 +18,7 @@ export interface FullPagePrepResult {
   revealedElements: Set<HTMLElement>;
   visibleTransforms: Map<HTMLElement, string>;
   scrollTransforms: Map<HTMLElement, ScrollTransform>;
+  scrollVars: Map<HTMLElement, ScrollVarPose>;
   pinned?: PinnedSnapshot;
   canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement>;
   restoreLazyImages: () => void;
@@ -160,7 +163,7 @@ async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: b
           if (cost > budget) return;
           frames.set(el, snapshot);
           budget -= cost;
-        });
+        }, true);
       } catch {
         machine.throwIfCancelled();
       }
@@ -374,6 +377,7 @@ export async function prepareFullPageForCapture(
   const revealedElements = new Set<HTMLElement>();
   const visibleTransforms = new Map<HTMLElement, string>();
   const scrollTransforms = new Map<HTMLElement, ScrollTransform>();
+  const scrollVars = new Map<HTMLElement, ScrollVarPose>();
 
   try {
     document.documentElement.style.scrollBehavior = 'auto';
@@ -386,6 +390,7 @@ export async function prepareFullPageForCapture(
     scrollInstant(0, 0);
     recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
     recordScrollTransforms(scrollTransforms, viewportH, false);
+    recordScrollVars(scrollVars, viewportH);
     const pinned = snapshotPinnedState();
 
     // Only scroll if the page actually extends below the viewport
@@ -410,6 +415,7 @@ export async function prepareFullPageForCapture(
         await sleep(options.scrollStepDelayMs, machine.signal);
         recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
         recordScrollTransforms(scrollTransforms, viewportH, true);
+        recordScrollVars(scrollVars, viewportH);
 
         // Update height, but cap runaway infinite-scroll growth at 3x initial height or 45,000px
         const updated = getFullPageDimensions();
@@ -479,6 +485,7 @@ export async function prepareFullPageForCapture(
       revealedElements,
       visibleTransforms,
       scrollTransforms,
+      scrollVars,
       pinned,
       canvasFrames,
       restoreLazyImages,

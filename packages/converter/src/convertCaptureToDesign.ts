@@ -1,3 +1,4 @@
+import { revealCarousels } from './carousels.js';
 import {
   APP_NAME,
   APP_VERSION,
@@ -20,6 +21,7 @@ import { detectCssBorderTriangle } from './clipPathMapper.js';
 import { isVisibleColor, parseCssColor } from './colorParser.js';
 import { mapLayout } from './layoutMapper.js';
 import { svgBackground } from './svgBackground.js';
+import { backgroundStripNode } from './backgroundLayers.js';
 import {
   assignRepeatedSiblingNames,
   buildLayerName,
@@ -35,6 +37,21 @@ import {
 } from './styleMapper.js';
 import { optimizeDesignTree } from './treeOptimizer.js';
 import { mapTypography } from './typographyMapper.js';
+
+/** Union of the measured glyph boxes of the text leaves under a node. */
+function textLeafBounds(raw: RawElementNode): { top: number; bottom: number } | undefined {
+  let top = Infinity;
+  let bottom = -Infinity;
+  const visit = (node: RawElementNode) => {
+    if (node.isTextLeaf && node.text?.trim() && node.geometry.height > 0) {
+      top = Math.min(top, node.geometry.y);
+      bottom = Math.max(bottom, node.geometry.y + node.geometry.height);
+    }
+    node.children.forEach(visit);
+  };
+  raw.children.forEach(visit);
+  return Number.isFinite(top) && bottom > top ? { top, bottom } : undefined;
+}
 
 function round2(n: number): number {
   return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
@@ -169,7 +186,8 @@ function convertRawNode(
     && !(raw.isPseudo && parentHasAutoLayout && styles.fills.length === 1)
     && styles.fills.filter(f => f.type !== 'SOLID').length === 1
     ? svgBackground(raw, markup, backgroundId) : null;
-  const nodeType = isRoot || icon ? 'FRAME' : classifyNodeType(raw, styles);
+  const strips = styles.backgroundStrips?.map((strip, i) => backgroundStripNode(raw, strip, i)) ?? [];
+  const nodeType = isRoot || icon || strips.length ? 'FRAME' : classifyNodeType(raw, styles);
   const name = isRoot
     ? raw.elementId || 'Captured Page'
     : buildLayerName(raw, nodeType);
@@ -228,7 +246,17 @@ function convertRawNode(
       const padT = !parentHasAutoLayout ? Math.max(0, raw.geometry.padding.top || 0) : 0;
       const padB = !parentHasAutoLayout ? Math.max(0, raw.geometry.padding.bottom || 0) : 0;
       const contentW = Math.max(1, round2(width - padL - padR));
-      const contentH = Math.max(1, round2(height - padT - padB));
+      let contentH = Math.max(1, round2(height - padT - padB));
+      // A paragraph beside a float keeps its block box from the top of the
+      // float, while its line boxes start below it (a full-width infobox on a
+      // phone). Place the text where its glyphs are, not at the block's top.
+      let textTop = round2(relY + padT);
+      const glyphs = textLeafBounds(raw);
+      const lineHeight = parseFloat(raw.typography.lineHeight) || raw.typography.fontSize * 1.2;
+      if (glyphs && glyphs.top - (raw.geometry.y + padT) > Math.max(24, lineHeight * 1.5)) {
+        textTop = round2(glyphs.top - parentAbsY);
+        contentH = Math.max(1, round2(Math.min(glyphs.bottom, raw.geometry.y + height - padB) - glyphs.top));
+      }
       const typography = options.extractTypography
         ? mapTypography(raw.typography, { text: rich.text, boxHeight: contentH })
         : undefined;
@@ -243,7 +271,7 @@ function convertRawNode(
         type: 'TEXT',
         name: buildLayerName({ ...raw, text: rich.text }, 'TEXT'),
         x: round2(relX + padL),
-        y: round2(relY + padT),
+        y: textTop,
         width: contentW,
         height: contentH,
         ...(styles.rotation !== 0 ? { rotation: styles.rotation } : {}),
@@ -650,7 +678,7 @@ function convertRawNode(
     }
 
     const cleanSvg = raw.media?.svgMarkup ? sanitizeSvgMarkup(raw.media.svgMarkup) : undefined;
-    return {
+    const vector: DesignNode = {
       id: raw.id,
       type: 'VECTOR',
       name,
@@ -692,6 +720,52 @@ function convertRawNode(
           : {}),
       },
     };
+    // CSS can paint a box around an icon: an <svg> with its own background,
+    // border, radius or padding (a white circle behind a chevron). Figma
+    // draws SVG markup without that CSS, so keep the box as a frame and
+    // inset the drawing by the padding and border.
+    const pad = raw.geometry.padding;
+    const border = {
+      top: raw.visual.borderTop.style !== 'none' ? raw.visual.borderTop.width : 0,
+      right: raw.visual.borderRight.style !== 'none' ? raw.visual.borderRight.width : 0,
+      bottom: raw.visual.borderBottom.style !== 'none' ? raw.visual.borderBottom.width : 0,
+      left: raw.visual.borderLeft.style !== 'none' ? raw.visual.borderLeft.width : 0,
+    };
+    const inset = {
+      top: pad.top + border.top, right: pad.right + border.right,
+      bottom: pad.bottom + border.bottom, left: pad.left + border.left,
+    };
+    const insetTotal = inset.top + inset.right + inset.bottom + inset.left;
+    const innerW = vector.width - inset.left - inset.right;
+    const innerH = vector.height - inset.top - inset.bottom;
+    if ((styles.fills.length || styles.strokes.length || insetTotal > 0.5) && innerW >= 1 && innerH >= 1) {
+      return {
+        ...vector,
+        id: `${raw.id}-box`,
+        type: 'FRAME',
+        name: `${name} box`,
+        svgAssetId: undefined,
+        svgMarkup: undefined,
+        clipping: styles.cornerRadius.topLeft > 0 || styles.cornerRadius.topRight > 0 ||
+          styles.cornerRadius.bottomLeft > 0 || styles.cornerRadius.bottomRight > 0,
+        children: [{
+          ...vector,
+          x: round2(inset.left),
+          y: round2(inset.top),
+          width: round2(innerW),
+          height: round2(innerH),
+          fills: [],
+          strokes: [],
+          effects: [],
+          opacity: 1,
+          cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
+          rotation: undefined,
+          blendMode: undefined,
+          layoutPositioning: undefined,
+        }],
+      };
+    }
+    return vector;
   }
 
   // LINE (<hr>), RECTANGLE, or ELLIPSE
@@ -878,7 +952,7 @@ function convertRawNode(
     orderedRawChildren = sortByVisualStackingOrder(orderedRawChildren, raw.layout.display);
   }
 
-  const convertedChildren: DesignNode[] = icon ? [icon] : [];
+  const convertedChildren: DesignNode[] = [...strips, ...(icon ? [icon] : [])];
   for (const child of orderedRawChildren) {
     const converted = convertRawNode(
       child,
@@ -901,11 +975,9 @@ function convertRawNode(
   // Synthesize editable TEXT child inside buttons, inputs, or styled containers with direct text.
   // CRITICAL FIX (P0-BTN-1): Check whether a non-pseudo TEXT child already exists rather than requiring
   // `convertedChildren.length === 0`, so buttons with `::before`/`::after` pseudo-elements or icons NEVER lose their label!
-  const directText =
-    raw.text?.trim() ||
-    ((raw.tag === 'input' || raw.tag === 'textarea') && raw.placeholder?.trim()
-      ? raw.placeholder.trim()
-      : '');
+  const fromPlaceholder = !raw.text?.trim() && (raw.tag === 'input' || raw.tag === 'textarea') &&
+    Boolean(raw.placeholder?.trim());
+  const directText = raw.text?.trim() || (fromPlaceholder ? raw.placeholder!.trim() : '');
 
   const hasNonPseudoTextChild = convertedChildren.some(
     (c) => c.type === 'TEXT' && !c.metadata?.isPseudo && Boolean(c.text?.trim()),
@@ -916,14 +988,21 @@ function convertRawNode(
     const cleanLabel = sanitizeText(directText);
     const innerWidth = Math.max(1, round2(width - layout.padding.left - layout.padding.right));
     const innerHeight = Math.max(1, round2(height - layout.padding.top - layout.padding.bottom));
+    // A placeholder is drawn in its ::placeholder colour, not the field's.
+    const textStyle = fromPlaceholder && raw.placeholderStyle
+      ? { ...raw.typography, color: raw.placeholderStyle.color }
+      : raw.typography;
     const typography = options.extractTypography
-      ? mapTypography(raw.typography, {
+      ? mapTypography(textStyle, {
           text: cleanLabel,
           boxHeight: innerHeight,
           isButtonLabel: isButton || isLink,
         })
       : undefined;
 
+    if (typography && fromPlaceholder && raw.placeholderStyle && raw.placeholderStyle.opacity < 1) {
+      typography.color = { ...typography.color, a: round2(typography.color.a * raw.placeholderStyle.opacity) };
+    }
     if (typography && isButton) {
       // HTML <button> centers text vertically by default
       typography.textAlignVertical = typography.textAlignVertical ?? 'CENTER';
@@ -1231,6 +1310,8 @@ export function convertCaptureToDesign(capture: RawCaptureDocument): Web2FigmaDo
 
   const optimizedRoot = optimizeDesignTree(fallbackRoot, true);
   assignRepeatedSiblingNames(optimizedRoot);
+  // Every card of a carousel, not only those in its window (see carousels.ts).
+  if (capture.mode !== 'visible-viewport') revealCarousels(optimizedRoot);
   optimizedRoot.name = `${capture.title || capture.domain || 'Web Page'} (${Math.round(capture.viewport.width)}px)`;
   if (optimizedRoot.fills.length === 0) {
     optimizedRoot.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 }, visible: true }];

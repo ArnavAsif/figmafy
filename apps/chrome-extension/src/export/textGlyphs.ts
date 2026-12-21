@@ -2,6 +2,7 @@ import { base64ToUint8Array } from '@web2figma/asset-manager';
 import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
 import faces from 'virtual:figmafy-outlines';
 import { INTER_FALLBACK_FACE } from '../utils/fontFallback.js';
+import { needsNativeShaping } from './scriptFonts.js';
 
 function nearestInter(weight = 400) {
   const best = Object.keys(faces).map(Number)
@@ -13,17 +14,36 @@ type Style = (type?: TypographyStyle) => { fontName: { family: string; style: st
 
 // Figma uses the cached glyph paths to paint pasted text before editing.
 // Keep the source string, style runs and UTF-16 indices on the native TEXT layer.
-export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web2FigmaDocument['fontOutlines']) {
+/** What the paste export could draw for its text layers. */
+export interface TextReport {
+  texts: number;
+  /** Layers with cached glyphs: visible even where Figma lacks the font. */
+  cached: number;
+  /** Layers Figma draws with its own fonts (complex scripts, fonts it ships). */
+  native: number;
+  /** Layers given a Noto font for a script Figma must shape itself. */
+  scriptFonts: number;
+  /** Symbols no captured face could draw, left as empty slots. */
+  missingGlyphs: string[];
+}
+
+export function emptyTextReport(): TextReport {
+  return { texts: 0, cached: 0, native: 0, scriptFonts: 0, missingGlyphs: [] };
+}
+
+export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web2FigmaDocument['fontOutlines'],
+  report?: TextReport) {
   const cache = new Map<string, number>();
   return (node: DesignNode, style: Style) => {
     const text = node.text ?? '';
     // Per-character paths cannot represent joined scripts, combining marks
     // or bidi reordering. Keep the editable text for Figma's native shaper.
-    if (/[\p{Mark}\u0590-\u109f\u1780-\u17ff\u200c\u200d]/u.test(text)) return undefined;
+    if (/[\p{Mark}\u0590-\u109f\u1780-\u17ff\u200c\u200d]/u.test(text) || needsNativeShaping(text)) return undefined;
     const t = node.typography;
     const size = t?.fontSize ?? 16;
     const lineHeight = t?.lineHeightPx || size * (t?.lineHeightPercent ?? 120) / 100;
     const fonts = new Map<string, object>();
+    const missing: string[] = [];
     const items = [];
     let index = 0;
     for (const char of text) {
@@ -43,10 +63,18 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web
       const blank = /\p{Cf}/u.test(char) ? face[' '] ?? nearestInter(run?.fontWeight)?.[' '] : undefined;
       // A character the captured subset lacks is drawn from Inter rather than
       // dropping the cached glyphs of the whole text.
-      const outline = blank ? { ...blank, advance: 0 } : face[/\s/.test(char) ? ' ' : letter] ??
+      const found = blank ? { ...blank, advance: 0 } : face[/\s/.test(char) ? ' ' : letter] ??
         nearestInter(run?.fontWeight)?.[letter] ?? faces[400]?.[letter];
-      // Avoid partial words for scripts that need a different shaper.
+      // A symbol no captured face draws (an arrow, an emoji, an icon-font
+      // glyph) leaves an empty slot of its own width. The rest of the label
+      // stays visible, and Figma draws the symbol itself once it has the font.
+      // Text in Inter, which every Figma has, is better left to Figma's own
+      // renderer, which also draws emoji.
+      if (!found && !run?.fontFaceId) return undefined;
+      const empty = face[' '] ?? nearestInter(run?.fontWeight)?.[' '];
+      const outline = found ?? (empty && { path: empty.path, advance: /\p{Extended_Pictographic}/u.test(char) ? 1.2 : 0.6 });
       if (!outline) return undefined;
+      if (!found) missing.push(char);
       fonts.set(key.family + '\0' + key.style, {
         key, fontLineHeight: 1.2, fontWeight: run?.fontWeight ?? 400, fontStyle: run?.fontStyle ?? 'NORMAL',
       });
@@ -56,6 +84,9 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web
       index += char.length;
     }
     if (!items.length) return undefined;
+    if (report) {
+      for (const char of missing) if (!report.missingGlyphs.includes(char)) report.missingGlyphs.push(char);
+    }
     const lines: { start: number; end: number; width: number; scale: number; x?: number }[] = [];
     // Preserve Chrome's soft breaks and measured widths, including kerning.
     const measured = t?.measuredLines;

@@ -8,6 +8,7 @@ import {
   parseDataUri,
 } from '@web2figma/asset-manager';
 import { extractCssBackgroundUrls } from '@web2figma/converter';
+import { drawVideoFrame, showsFrames, videoFrame } from '../capture/videoFrames.js';
 import {
   sanitizeSvgMarkup,
   type CaptureWarning,
@@ -426,6 +427,22 @@ export function extractInlineSvg(
     });
   }
 
+  // Text sized and set by page CSS classes (also inside masks) loses its font
+  // outside the page. Write the rendered font onto each text element.
+  const texts = svgEl.querySelectorAll('text,tspan,textPath');
+  if (texts.length <= 64) {
+    const copies = clone.querySelectorAll<SVGElement>('text,tspan,textPath');
+    texts.forEach((text, index) => {
+      const computed = window.getComputedStyle(text);
+      const copy = copies[index];
+      if (!copy) return;
+      for (const key of ['font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing']) {
+        const value = computed.getPropertyValue(key);
+        if (value && value !== 'normal') copy.setAttribute(key, value);
+      }
+    });
+  }
+
   if (!clone.getAttribute('xmlns')) {
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   }
@@ -675,6 +692,28 @@ export function extractImageElement(
 /**
  * Extracts a <canvas> element snapshot as an embedded PNG asset when untainted.
  */
+/**
+ * True when a canvas reads back with no painted pixel. A WebGL canvas
+ * without preserveDrawingBuffer clears after compositing, so the page shows
+ * artwork while its readback is empty.
+ */
+export function isBlankCanvas(source: HTMLCanvasElement): boolean {
+  if (!source.width || !source.height) return true;
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 48;
+    probe.height = 48;
+    const ctx = probe.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(source, 0, 0, 48, 48);
+    const data = ctx.getImageData(0, 0, 48, 48).data;
+    for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function extractCanvasElement(
   canvasEl: HTMLCanvasElement,
   registry: AssetRegistry,
@@ -702,7 +741,9 @@ export function extractVideoPosterElement(
   style: CSSStyleDeclaration,
   registry: AssetRegistry,
 ): RawMediaInfo | undefined {
-  const posterAttr = videoEl.poster || videoEl.getAttribute('poster') || '';
+  // A playing video shows its own frame, often sharper than a thumbnail poster.
+  const prepared = showsFrames(videoEl) ? videoFrame(videoEl) : undefined;
+  const posterAttr = prepared ? '' : videoEl.poster || videoEl.getAttribute('poster') || '';
   if (posterAttr) {
     let absoluteUrl = posterAttr;
     try {
@@ -726,34 +767,21 @@ export function extractVideoPosterElement(
     };
   }
 
-  // Try capturing the current decoded video frame to PNG when ready & untainted
-  if (videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
-    try {
-      const targetW = Math.min(MAX_FIGMA_IMAGE_DIMENSION, videoEl.videoWidth);
-      const targetH = Math.min(MAX_FIGMA_IMAGE_DIMENSION, videoEl.videoHeight);
-      const canvas = document.createElement('canvas');
-      canvas.width = targetW;
-      canvas.height = targetH;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.drawImage(videoEl, 0, 0, targetW, targetH);
-        const dataUrl = canvas.toDataURL('image/png');
-        if (dataUrl.startsWith('data:image/png;')) {
-          const asset = registry.registerImageUrl(dataUrl, 'image', { width: targetW, height: targetH });
-          return {
-            kind: 'video-poster',
-            alt: videoEl.getAttribute('aria-label') || 'Video Frame',
-            naturalWidth: targetW,
-            naturalHeight: targetH,
-            objectFit: style.objectFit || 'cover',
-            objectPosition: style.objectPosition || '50% 50%',
-            assetId: asset.id,
-          };
-        }
-      }
-    } catch {
-      // Cross-origin video frame cannot be read; fall through safely
-    }
+  // The frame on screen: read directly, or from a CORS copy read before traversal.
+  const frame = prepared ?? videoFrame(videoEl) ?? drawVideoFrame(videoEl);
+  if (frame) {
+    const width = videoEl.videoWidth || Math.round(videoEl.clientWidth);
+    const height = videoEl.videoHeight || Math.round(videoEl.clientHeight);
+    const asset = registry.registerImageUrl(frame, 'image', { width, height });
+    return {
+      kind: 'video-poster',
+      alt: videoEl.getAttribute('aria-label') || 'Video Frame',
+      naturalWidth: width || undefined,
+      naturalHeight: height || undefined,
+      objectFit: style.objectFit || 'cover',
+      objectPosition: style.objectPosition || '50% 50%',
+      assetId: asset.id,
+    };
   }
 
   return undefined;

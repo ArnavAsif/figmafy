@@ -245,7 +245,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
     const restored = restoreCaptureOptions({ animationMode: 'current-state', pauseAnimations: false,
       extractTypography: false, viewportPreset: 'tablet', hideWidgets: false, recordMotion: true });
     expect(restored).toMatchObject({ animationMode: 'stable', pauseAnimations: true, extractTypography: true,
-      hideWidgets: true, viewportPreset: 'tablet', motionMode: 'auto', recordMotion: false });
+      hideWidgets: true, viewportPreset: 'tablet', motionMode: 'off', recordMotion: false });
     expect(restoreCaptureOptions({ motionMode: 'off', hideWidgets: false }))
       .toMatchObject({ motionMode: 'off', hideWidgets: false });
     document.body.innerHTML = '<article>First card</article><article>Outside card</article>';
@@ -930,7 +930,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
   });
 
   it('[v1.3.0 Heavy Animations & Tipalti fidelity] settles WAAPI finite entrances, pauses infinite marquees, locks scroll-revealed AOS/Framer sections without exposing hidden menus, unwraps <picture>, and handles planar matrix3d', async () => {
-    expect(APP_VERSION).toBe('1.8.17');
+    expect(APP_VERSION).toBe('1.8.21');
     expect(SCHEMA_VERSION).toBe('1.1.0');
     expect(DEFAULT_CAPTURE_OPTIONS.maxScrollSteps).toBeGreaterThanOrEqual(45);
 

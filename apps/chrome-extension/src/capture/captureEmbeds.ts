@@ -2,7 +2,7 @@ import { parseDataUri, type AssetRegistry } from '@web2figma/asset-manager';
 import type { RawElementNode } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
 
-type Surface = HTMLIFrameElement | HTMLCanvasElement;
+type Surface = HTMLIFrameElement | HTMLCanvasElement | SVGSVGElement;
 
 function exposed(frame: Surface, rect: DOMRect) {
   if (!frame.isConnected || rect.top < 0 || rect.bottom > window.innerHeight ||
@@ -15,7 +15,8 @@ function exposed(frame: Surface, rect: DOMRect) {
     frame.style.setProperty('pointer-events', 'auto', 'important');
     for (const x of [0.1, 0.5, 0.9]) {
       for (const y of [0.1, 0.5, 0.9]) {
-        if (document.elementFromPoint(rect.left + rect.width * x, rect.top + rect.height * y) !== frame) return false;
+        const hit = document.elementFromPoint(rect.left + rect.width * x, rect.top + rect.height * y);
+        if (hit !== frame && !(frame instanceof SVGSVGElement && hit && frame.contains(hit))) return false;
       }
     }
     return true;
@@ -24,11 +25,64 @@ function exposed(frame: Surface, rect: DOMRect) {
   }
 }
 
+/**
+ * Hides, for one screenshot, what paints over a surface: the headline and
+ * buttons above a WebGL backdrop. They are captured as their own editable
+ * layers, so they must not also be baked into the surface's picture.
+ */
+function uncover(surface: Surface): () => void {
+  const rect = surface.getBoundingClientRect();
+  const covering = new Set<Element>();
+  for (const x of [0.1, 0.5, 0.9]) {
+    for (const y of [0.1, 0.5, 0.9]) {
+      const stack = document.elementsFromPoint(rect.left + rect.width * x, rect.top + rect.height * y);
+      for (const hit of stack) {
+        if (hit === surface || surface.contains(hit)) break;
+        if (!hit.contains(surface)) covering.add(hit);
+      }
+    }
+  }
+  const hidden = new Set<HTMLElement | SVGElement>();
+  for (const el of covering) {
+    if (!(el instanceof HTMLElement || el instanceof SVGElement)) continue;
+    hidden.add(el);
+    // A descendant may set visibility back to visible.
+    for (const child of el.querySelectorAll('*')) {
+      if (child instanceof HTMLElement || child instanceof SVGElement) hidden.add(child);
+    }
+  }
+  const restore: Array<() => void> = [];
+  for (const el of hidden) {
+    const old = el.style.getPropertyValue('visibility');
+    const priority = el.style.getPropertyPriority('visibility');
+    restore.push(() => el.style.setProperty('visibility', old, priority));
+    el.style.setProperty('visibility', 'hidden', 'important');
+  }
+  return () => restore.forEach(reset => reset());
+}
+
+const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+
 // Read one compositor frame for a row of surfaces. Never save the surrounding
 // page or pixels from another tab, a moving element or an overlapping widget.
+// With `uncoverSurfaces`, content painted over the surfaces is hidden for
+// that one frame (a backdrop canvas under a headline).
 export async function captureVisibleSurfaces<T extends Surface>(elements: T[],
-  save: (element: T, canvas: HTMLCanvasElement) => void) {
+  save: (element: T, canvas: HTMLCanvasElement) => void, uncoverSurfaces = false) {
   if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+  if (!uncoverSurfaces) return captureFrame(elements, save);
+  const restores = elements.map(uncover);
+  try {
+    await nextFrame();
+    await nextFrame();
+    return await captureFrame(elements, save);
+  } finally {
+    restores.forEach(restore => restore());
+  }
+}
+
+async function captureFrame<T extends Surface>(elements: T[],
+  save: (element: T, canvas: HTMLCanvasElement) => void) {
   const visible = elements.map(element => ({ element, rect: element.getBoundingClientRect() }))
     .filter(({ element, rect }) => rect.width > 0 && rect.height > 0 && exposed(element, rect));
   if (!visible.length) return;
@@ -63,7 +117,7 @@ export async function captureVisibleSurfaces<T extends Surface>(elements: T[],
 
 // Keep the surrounding design editable. For a cross-origin player or widget,
 // use only its visible pixels from the background's active-tab-checked capture.
-export async function captureEmbeds(embeds: Map<HTMLIFrameElement, RawElementNode>,
+export async function captureEmbeds(embeds: Map<HTMLIFrameElement | SVGSVGElement, RawElementNode>,
   registry: AssetRegistry, machine: CaptureStateMachine) {
   if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return 0;
   const { scrollX, scrollY } = window;
@@ -109,7 +163,8 @@ export async function captureEmbeds(embeds: Map<HTMLIFrameElement, RawElementNod
           const asset = registry.registerImageUrl(canvas.toDataURL('image/png'), 'image',
             { width: canvas.width, height: canvas.height });
           if (asset.status !== 'embedded') return;
-          node.media = { kind: 'canvas', assetId: asset.id, alt: frame.title || 'Embedded content' };
+          node.media = { kind: 'canvas', assetId: asset.id,
+            alt: (frame instanceof HTMLIFrameElement ? frame.title : frame.getAttribute('aria-label')) || 'Embedded content' };
           captured++;
         });
       } catch {

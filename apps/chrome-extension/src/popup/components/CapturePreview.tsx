@@ -101,7 +101,7 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
     setBusyExport(mode);
     setFeedback(null);
     try {
-      let report: { missing: number; rasterized: number };
+      let report: { missing: number; rasterized: number; text?: import('../../export/textGlyphs.js').TextReport };
       let text: string;
       if (mode === 'paste') {
         if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
@@ -129,6 +129,12 @@ export function CapturePreview({ document: doc, onRecapture }: CapturePreviewPro
       }
       if (report.rasterized) text += ` ${report.rasterized} complex SVG(s) saved as images.`;
       if (report.missing) text += ` ${report.missing} image(s) could not be embedded.`;
+      if (report.text?.native) {
+        text += ` ${report.text.native} text layer(s) use Figma's own fonts (complex scripts or fonts Figma ships).`;
+      }
+      if (report.text?.missingGlyphs.length) {
+        text += ` No outline for ${report.text.missingGlyphs.slice(0, 6).join(' ')}: shown once Figma has the font.`;
+      }
       setFeedback({ kind: 'success', text });
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

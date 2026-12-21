@@ -3,24 +3,26 @@ import { strToU8, zipSync } from 'fflate';
 import type { Web2FigmaDocument } from '@web2figma/shared-schema';
 import { collectImages } from './figmaImages.js';
 import { figmaLayers, pageColor, pageId } from './figmaLayers.js';
+import { emptyTextReport } from './textGlyphs.js';
 
 async function encode(doc: Web2FigmaDocument, pasteID?: number) {
   const images = await collectImages(doc, pasteID !== undefined);
+  const text = emptyTextReport();
   const message = {
     type: 'NODE_CHANGES', sessionID: 0, ackID: 0,
-    nodeChanges: figmaLayers(doc.root, images.refs, images.blobs, images.vectors, doc.fontOutlines), blobs: images.blobs,
+    nodeChanges: figmaLayers(doc.root, images.refs, images.blobs, images.vectors, doc.fontOutlines, text), blobs: images.blobs,
     ...(pasteID !== undefined && {
       pasteID, pasteFileKey: 'figmafy', pastePageId: pageId, pasteEditorType: 'DESIGN', isCut: false,
     }),
   };
-  return { ...encodeFigmaData(message), files: images.files, missing: images.missing, rasterized: images.rasterized };
+  return { ...encodeFigmaData(message), files: images.files, missing: images.missing, rasterized: images.rasterized, text };
 }
 
 export async function figmaClipboard(doc: Web2FigmaDocument) {
   const pasteID = crypto.getRandomValues(new Uint32Array(1))[0]! & 0x7fffffff;
-  const { base64, missing, rasterized } = await encode(doc, pasteID);
+  const { base64, missing, rasterized, text } = await encode(doc, pasteID);
   const html = composeClipboardHtml(base64, { dataType: 'scene', fileKey: 'figmafy', pasteID });
-  return { html, missing, rasterized };
+  return { html, missing, rasterized, text };
 }
 
 export async function figmaFile(doc: Web2FigmaDocument, thumbnail: { png: Uint8Array; width: number; height: number }) {

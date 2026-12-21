@@ -12,7 +12,8 @@ export function restoreCaptureOptions(saved: Partial<CaptureOptions>): CaptureOp
   const { mode, viewportPreset, customViewportWidth, maxNodes, maxScrollSteps, motionMode } = options;
   return editableCaptureOptions({
     ...DEFAULT_CAPTURE_OPTIONS, mode, viewportPreset, customViewportWidth, maxNodes, maxScrollSteps,
-    motionMode: motionMode ?? 'auto',
+    // 'auto' was the default before 1.8.18 and recorded GIFs on most pages.
+    motionMode: motionMode === 'always' ? 'always' : 'off',
     stateCaptureDelayMs: saved.motionMode ? options.stateCaptureDelayMs : 0,
     hideWidgets: saved.motionMode ? options.hideWidgets : true,
   });

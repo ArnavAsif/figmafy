@@ -218,6 +218,7 @@ async function createTextNode(
   // Single-line text (button labels, nav links, badges, short headings) uses WIDTH_AND_HEIGHT
   // so Chrome-vs-Figma subpixel font metric deltas NEVER cause accidental 2-line wrapping.
   // nowrap/pre text never wraps on its own; its line breaks (<br>) stay explicit.
+  let measuredBreaksApplied = false;
   const noSoftWrap = typo?.whiteSpace === 'nowrap' || typo?.whiteSpace === 'pre';
   const isSingleLine = noSoftWrap ||
     !content.includes('\n') &&
@@ -258,26 +259,91 @@ async function createTextNode(
         ? Math.min(fontSize * 0.65, targetW * 0.08)
         : 0;
     textNode.textAutoResize = 'HEIGHT';
-    textNode.resize(Math.max(targetW + 2 * scale + displayFallbackCushion, fontSize * 0.75), targetH);
+    const breaks = content.length === (node.text ?? '').length ? measuredBreaks(typo?.measuredLines, content) : undefined;
+    if (breaks) {
+      // Chrome's line starts are known. Keep Figma's own wrapping only when it
+      // breaks at the same words (text-wrap: balance and pretty break earlier
+      // than a greedy wrap); otherwise keep Chrome's breaks as soft line breaks.
+      textNode.resize(Math.max(targetW, fontSize * 0.75), targetH);
+      const widths = breaks.map(line => rangeWidth(textNode, line.start, line.visibleEnd));
+      const greedySame = breaks.every((line, i) => widths[i]! <= targetW + 0.5 &&
+        (line.nextWordEnd === undefined || rangeWidth(textNode, line.start, line.nextWordEnd) > targetW + 0.5));
+      if (!greedySame) {
+        for (const line of breaks.slice(1)) {
+          if (!/\s/.test(content[line.start - 1] ?? '')) continue;
+          textNode.deleteCharacters(line.start - 1, line.start);
+          textNode.insertCharacters(line.start - 1, '\u2028', 'BEFORE');
+        }
+        // A wider substitute font must not wrap a Chrome line a second time.
+        textNode.resize(Math.max(targetW, ...widths.map(w => w + 1)), targetH);
+        measuredBreaksApplied = true;
+      }
+    } else {
+      textNode.resize(Math.max(targetW + 2 * scale + displayFallbackCushion, fontSize * 0.75), targetH);
+    }
   }
 
   // Text fidelity diagnostic: compare expected browser lines vs actual Figma rendered lines
-  const expectedLines = typo?.expectedLineCount ?? (isSingleLine ? 1 : Math.max(1, Math.round(targetH / Math.max(1, effectiveLineHeight))));
+  const expectedLines = typo?.measuredLines?.length ?? typo?.expectedLineCount ??
+    (isSingleLine ? 1 : Math.max(1, Math.round(targetH / Math.max(1, effectiveLineHeight))));
   const measuredFigmaH = textNode.height;
   if (Number.isFinite(measuredFigmaH) && measuredFigmaH > 0 && effectiveLineHeight > 0) {
     const actualLines = Math.max(1, Math.round(measuredFigmaH / effectiveLineHeight));
-    if (actualLines > expectedLines && expectedLines === 1 && !isSingleLine) {
+    // Report both directions: 2 lines that became 1, and 1 that became 2.
+    if ((actualLines !== expectedLines && !isSingleLine) || measuredBreaksApplied) {
       ctx.textWrappingMismatches.push({
         nodeId: node.id,
         nodeName: node.name,
         expectedLines,
         actualLines,
         fontUsed: `${loadedFont.family} (${loadedFont.style})`,
+        ...(measuredBreaksApplied && { measuredBreaksApplied }),
       });
     }
   }
 
   return textNode;
+}
+
+interface MeasuredBreak {
+  start: number;
+  /** End of the line without its trailing space. */
+  visibleEnd: number;
+  /** End of the first word on the next line. */
+  nextWordEnd?: number;
+}
+
+/** Chrome's measured line starts as ranges of the Figma string, or undefined. */
+export function measuredBreaks(lines: Array<{ start: number }> | undefined, content: string): MeasuredBreak[] | undefined {
+  if (!lines || lines.length < 2 || lines.length > 16 || content.includes('\n') || lines[0]?.start !== 0) return undefined;
+  const result: MeasuredBreak[] = [];
+  for (const [i, line] of lines.entries()) {
+    const end = lines[i + 1]?.start ?? content.length;
+    if (end <= line.start || end > content.length) return undefined;
+    let visibleEnd = end;
+    while (visibleEnd > line.start && /\s/.test(content[visibleEnd - 1]!)) visibleEnd--;
+    let nextWordEnd: number | undefined;
+    if (i + 1 < lines.length) {
+      nextWordEnd = end;
+      while (nextWordEnd < content.length && !/\s/.test(content[nextWordEnd]!)) nextWordEnd++;
+    }
+    result.push({ start: line.start, visibleEnd, ...(nextWordEnd !== undefined && { nextWordEnd }) });
+  }
+  return result;
+}
+
+/** Width Figma gives one range of a text layer on a single line, with its range styles. */
+function rangeWidth(text: TextNode, start: number, end: number): number {
+  const copy = text.clone();
+  try {
+    copy.textAutoResize = 'WIDTH_AND_HEIGHT';
+    const length = copy.characters.length;
+    if (end < length) copy.deleteCharacters(end, length);
+    if (start > 0) copy.deleteCharacters(0, start);
+    return copy.width;
+  } finally {
+    copy.remove();
+  }
 }
 
 /**

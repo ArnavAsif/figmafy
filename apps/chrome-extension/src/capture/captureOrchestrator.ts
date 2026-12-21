@@ -31,6 +31,9 @@ import {
 } from './captureState.js';
 import { traverseDomTree } from './domTraversal.js';
 import { bakeMaskIcons } from './maskIcons.js';
+import { prepareVideoFrames } from './videoFrames.js';
+import { rasterizePixelSvgs } from './svgPixels.js';
+import { settleScrollVars, type ScrollVarPose } from './scrollVars.js';
 import {
   captureCurrentPageState,
   getFullPageDimensions,
@@ -73,6 +76,7 @@ export async function executeWebsiteCapture(
   let restoreAnimations: (() => void) | null = null;
   let poses: Map<HTMLElement, string> | undefined;
   let scrollPoses: Map<HTMLElement, ScrollTransform> | undefined;
+  let scrollVars: Map<HTMLElement, ScrollVarPose> | undefined;
   let pinnedState: PinnedSnapshot | undefined;
   let canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement> | undefined;
   let restorePoses: (() => void) | undefined;
@@ -154,6 +158,7 @@ export async function executeWebsiteCapture(
       canvasFrames = prep.canvasFrames;
       if (useStableMode) poses = prep.visibleTransforms;
       scrollPoses = prep.scrollTransforms;
+      scrollVars = prep.scrollVars;
       pinnedState = prep.pinned;
     }
 
@@ -167,16 +172,22 @@ export async function executeWebsiteCapture(
       restoreFonts = await activateOptionalFonts();
     }
 
+    if (options.includeImages && options.captureVideoPosters !== false) {
+      await prepareVideoFrames(machine.signal).catch(() => 0);
+    }
+
     // Stabilize layout via 2 requestAnimationFrame cycles so bounding rects aren't captured mid-transition
     await waitForLayoutStabilization(machine.signal, 2);
     const restorePinned = pinnedState ? restorePinnedState(pinnedState) : undefined;
     const restoreScrollPoses = scrollPoses ? settleScrollTransforms(scrollPoses, transformDeviation, settledScrollPose) : undefined;
+    const restoreScrollVars = scrollVars ? settleScrollVars(scrollVars) : undefined;
     if (poses) restorePoses = recoverScrollPoses(poses);
-    if (restoreScrollPoses || restorePinned) {
+    if (restoreScrollPoses || restorePinned || restoreScrollVars) {
       const restoreVisible = restorePoses;
       restorePoses = () => {
         restoreVisible?.();
         restoreScrollPoses?.();
+        restoreScrollVars?.();
         restorePinned?.();
       };
     }
@@ -325,6 +336,15 @@ export async function executeWebsiteCapture(
         const captured = await captureEmbeds(traversal.embeds, registry, machine);
         combinedStats.unsupportedElements -= captured;
         combinedStats.imageNodes += captured;
+      }
+      if (traversal.pixelSvgs.size && options.includeImages) {
+        // The browser's own pixels where the tab can be read, else a drawing
+        // of the markup (page web fonts fall back inside it).
+        if (canRecord && fullPage && !singleTarget && !options.browserReference) {
+          await captureEmbeds(traversal.pixelSvgs, registry, machine);
+        }
+        const markupOnly = [...traversal.pixelSvgs].filter(([, node]) => node.media?.kind === 'svg');
+        await rasterizePixelSvgs(markupOnly, registry, machine.signal);
       }
     }
 

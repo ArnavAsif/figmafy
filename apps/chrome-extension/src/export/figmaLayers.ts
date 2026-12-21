@@ -1,4 +1,5 @@
-import { createGlyphWriter } from './textGlyphs.js';
+import { createGlyphWriter, type TextReport } from './textGlyphs.js';
+import { withFigmaFonts, withScriptFonts } from './scriptFonts.js';
 import type { DesignNode, Paint, RGBA, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
 import type { ImageRefs } from './figmaImages.js';
 import type { SvgShape } from './figmaVectors.js';
@@ -148,8 +149,9 @@ export function figmaLayers(
   blobs: { bytes: Uint8Array }[] = [],
   vectors = new Map<DesignNode, SvgShape[]>(),
   outlines?: Web2FigmaDocument['fontOutlines'],
+  report?: TextReport,
 ) {
-  const derivedText = createGlyphWriter(blobs, outlines);
+  const derivedText = createGlyphWriter(blobs, outlines, report);
   const rootId = { sessionID: 1, localID: 1 };
   const nodeChanges: Record<string, unknown>[] = [
     { ...base, guid: documentId, type: 'DOCUMENT', name: 'Document', documentColorProfile: 'SRGB',
@@ -160,8 +162,13 @@ export function figmaLayers(
     { ...base, guid: { sessionID: 0, localID: 2 }, type: 'CANVAS', name: 'Internal Only Canvas',
       parentIndex: { guid: documentId, position: '"' }, internalOnly: true },
   ];
-  function append(node: DesignNode, parent: typeof pageId, index: number) {
-    const guid = node === root ? rootId : { sessionID: 1, localID: nodeChanges.length - 2 };
+  function append(source: DesignNode, parent: typeof pageId, index: number) {
+    // Complex scripts need Figma's shaper and a font it has (see scriptFonts).
+    let node = source.type === 'TEXT' ? withScriptFonts(source) : source;
+    let cachedText = node.type === 'TEXT' ? derivedText(node, textStyle) : undefined;
+    // Without cached glyphs, text in a font Figma may lack would be invisible.
+    if (node.type === 'TEXT' && !cachedText) node = withFigmaFonts(node);
+    const guid = source === root ? rootId : { sessionID: 1, localID: nodeChanges.length - 2 };
     // Fixed-width keys preserve paint order even for hundreds of siblings.
     const position = index.toString(36).padStart(6, '0');
     const shapes = vectors.get(node);
@@ -173,7 +180,14 @@ export function figmaLayers(
       fills.push({ type: 'IMAGE', imageAssetId: node.svgMarkup ? node.id : node.svgAssetId || node.id, scaleMode: 'FIT' });
     }
     const fillPaints = paints(fills, refs);
-    const derivedTextData = type === 'TEXT' ? derivedText(node, textStyle) : undefined;
+    const derivedTextData = type === 'TEXT' ? cachedText : undefined;
+    cachedText = undefined;
+    if (type === 'TEXT' && report) {
+      report.texts++;
+      if (derivedTextData) report.cached++;
+      else report.native++;
+      if (node !== source) report.scriptFonts++;
+    }
     if (type === 'TEXT' && !fillPaints.length) fillPaints.push(solid(node.typography?.color ?? black));
     nodeChanges.push({
       ...base, guid, parentIndex: { guid: parent, position }, type, name: clean(node.name),

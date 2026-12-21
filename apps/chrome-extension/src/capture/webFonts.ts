@@ -4,7 +4,7 @@ import { encodePathCommandsBlob } from '@open-pencil/fig/node-change';
 import { uint8ArrayToBase64 } from '@web2figma/asset-manager';
 import { isGenericFamily } from '@web2figma/converter';
 import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
-import { INTER_FALLBACK_FACE } from '../utils/fontFallback.js';
+import { FIGMA_FONTS, INTER_FALLBACK_FACE } from '../utils/fontFallback.js';
 
 type Face = { family: string; min: number; max: number; italic: boolean };
 type FontRequest = { sample: TypographyStyle; styles: Set<TypographyStyle>; chars: Set<string> };
@@ -97,7 +97,10 @@ function sources() {
         const [min, max] = (style.fontWeight || 'normal').split(/\s+/).map(w => w === 'bold' ? 700 : Number(w) || 400);
         for (const match of style.getPropertyValue('src').matchAll(/url\(\s*["']?([^"')]+)/gi)) {
           const url = new URL(match[1]!, base).href;
-          if (!urls.has(url) || !/^https?:/i.test(url)) continue;
+          // Icon fonts (rating stars) are often inlined as data: URIs, which
+          // never appear as network requests.
+          const inline = /^data:/i.test(url) && url.length < 6_000_000;
+          if (!inline && (!urls.has(url) || !/^https?:/i.test(url))) continue;
           const entries = rules.get(url) ?? [];
           entries.push({ family: normalize(style.fontFamily), min: min!, max: max ?? min!,
             italic: /italic|oblique/.test(style.fontStyle) });
@@ -151,11 +154,30 @@ function variation(font: Font, t: TypographyStyle) {
   return Object.keys(values).length ? font.getVariation(values) : font;
 }
 
+function decodeDataUrl(url: string): Uint8Array | undefined {
+  const comma = url.indexOf(',');
+  if (comma < 0) return undefined;
+  const meta = url.slice(5, comma);
+  const body = url.slice(comma + 1);
+  if (!/;base64$/i.test(meta)) return new TextEncoder().encode(decodeURIComponent(body));
+  const binary = atob(body.replace(/\s+/g, ''));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 async function load(url: string, signal: AbortSignal) {
-  const response = await fetch(url, { signal, credentials: 'omit', cache: 'force-cache' });
   const limit = 4 * 1024 * 1024;
-  if (!response.ok || Number(response.headers.get('content-length')) > limit) return;
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  let bytes: Uint8Array;
+  if (/^data:/i.test(url)) {
+    const decoded = decodeDataUrl(url);
+    if (!decoded) return;
+    bytes = decoded;
+  } else {
+    const response = await fetch(url, { signal, credentials: 'omit', cache: 'force-cache' });
+    if (!response.ok || Number(response.headers.get('content-length')) > limit) return;
+    bytes = new Uint8Array(await response.arrayBuffer());
+  }
   if (!bytes.length || bytes.length > limit) return;
   // fontkit accepts Uint8Array in browsers, its Node typings require Buffer.
   const original = create(bytes as Buffer);
@@ -235,6 +257,18 @@ async function probeFamilies(bytes: Uint8Array, variable: boolean, italic: boole
   return found;
 }
 
+
+/**
+ * Text in a font Figma may lack gets cached Inter outlines, so it stays
+ * visible after a paste. This covers page web fonts and system fonts that only
+ * one platform ships (Segoe UI, Avenir, SF Pro, Helvetica Neue).
+ */
+export function needsFallbackOutlines(family: string, webFamilies: ReadonlySet<string>): boolean {
+  const name = normalize(family);
+  if (!name || isGenericFamily(name)) return false;
+  return webFamilies.has(name) || !FIGMA_FONTS.has(name);
+}
+
 export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSignal) {
   if (typeof CSSFontFaceRule === 'undefined' || !performance.getEntriesByType) return;
   const requests = collectText(doc.root);
@@ -246,7 +280,7 @@ export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSigna
     await matchWebFonts(doc, signal, requests);
   } finally {
     for (const request of requests.values()) {
-      if (!webFamilies.has(normalize(request.sample.fontFamily))) continue;
+      if (!needsFallbackOutlines(request.sample.fontFamily, webFamilies)) continue;
       for (const item of request.styles) item.fontFaceId ??= INTER_FALLBACK_FACE;
     }
   }

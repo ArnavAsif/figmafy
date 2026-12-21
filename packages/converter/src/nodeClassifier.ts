@@ -88,7 +88,8 @@ export function classifyNodeType(raw: RawElementNode, styles: MappedStyles): Des
     return 'LINE';
   }
 
-  if (tag === 'svg' || raw.media?.kind === 'svg') {
+  // An SVG kept as a picture (masks, filters) is an image, not markup.
+  if ((tag === 'svg' && raw.media?.kind !== 'canvas') || raw.media?.kind === 'svg') {
     return 'VECTOR';
   }
 

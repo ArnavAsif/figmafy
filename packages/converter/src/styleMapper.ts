@@ -16,6 +16,7 @@ import {
   splitTopLevelCommas,
 } from './colorParser.js';
 import { parseCssClipPath, type ParsedClipPath } from './clipPathMapper.js';
+import { isUniformPaint, placeGradientLayer, type BackgroundStrip } from './backgroundLayers.js';
 
 export interface MappedStyles {
   fills: Paint[];
@@ -34,6 +35,8 @@ export interface MappedStyles {
   parsedClipPath?: ParsedClipPath;
   blendMode: FigmaBlendMode;
   unsupportedCss: Record<string, string>;
+  /** Gradient layers that paint only part of the box (underlines, rules), drawn as child rectangles. */
+  backgroundStrips?: BackgroundStrip[];
 }
 
 function mapBackgroundScaleMode(
@@ -252,7 +255,7 @@ function parseSingleShadow(rawShadow: string, allowSpread: boolean): Effect | nu
   // Extract functional color (rgb/rgba/hsl/hsla/oklab/oklch/color) first if present
   let colorStr: string | undefined;
   const funcColorMatch =
-    /(rgba?\([^)]+\)|hsla?\([^)]+\)|oklab\([^)]+\)|oklch\([^)]+\)|color\([^)]+\))/i.exec(working);
+    /(rgba?\([^)]+\)|hsla?\([^)]+\)|hwb\([^)]+\)|(?:ok)?lab\([^)]+\)|(?:ok)?lch\([^)]+\)|color\([^)]+\))/i.exec(working);
   if (funcColorMatch && funcColorMatch[1]) {
     colorStr = funcColorMatch[1];
     working = working.replace(funcColorMatch[1], '').trim();
@@ -360,7 +363,7 @@ function parseOutlineStroke(rawOutline: string | undefined): Stroke | null {
   let working = trimmed;
   let colorStr: string | undefined;
   const funcMatch =
-    /(rgba?\([^)]+\)|hsla?\([^)]+\)|oklab\([^)]+\)|oklch\([^)]+\)|color\([^)]+\))/i.exec(working);
+    /(rgba?\([^)]+\)|hsla?\([^)]+\)|hwb\([^)]+\)|(?:ok)?lab\([^)]+\)|(?:ok)?lch\([^)]+\)|color\([^)]+\))/i.exec(working);
   if (funcMatch && funcMatch[1]) {
     colorStr = funcMatch[1];
     working = working.replace(funcMatch[1], '').trim();
@@ -500,16 +503,32 @@ export function mapVisualStyles(
   const bgAssetIds = raw.backgroundAssetIds ?? (raw.backgroundAssetId ? [raw.backgroundAssetId] : []);
   const bgSizes = splitTopLevelCommas(raw.visual.backgroundSize || 'auto');
   const bgRepeats = splitTopLevelCommas(raw.visual.backgroundRepeat || 'repeat');
+  const bgPositions = splitTopLevelCommas(raw.visual.backgroundPosition || '0% 0%');
+  // CSS repeats the size/position/repeat lists to match the image layers.
+  const ofLayer = (list: string[], index: number) => list.length ? list[index % list.length] : undefined;
   let addedAnyBgImage = false;
+  const backgroundStrips: BackgroundStrip[] = [];
+  const borderLeft = raw.visual.borderLeft?.width ?? 0;
+  const borderTop = raw.visual.borderTop?.width ?? 0;
+  const boxW = raw.geometry.width - borderLeft - (raw.visual.borderRight?.width ?? 0);
+  const boxH = raw.geometry.height - borderTop - (raw.visual.borderBottom?.width ?? 0);
 
   for (const layer of bgLayers) {
     if (layer.kind === 'gradient' && options.extractColors) {
-      fillTarget.push(layer.paint);
+      const placement = placeGradientLayer(
+        ofLayer(bgSizes, layer.layerIndex), ofLayer(bgPositions, layer.layerIndex),
+        ofLayer(bgRepeats, layer.layerIndex), boxW, boxH, isUniformPaint(layer.paint));
+      if (placement.kind === 'full' || isTextClip) {
+        fillTarget.push(layer.paint);
+      } else if (placement.kind === 'strip') {
+        backgroundStrips.push({ paint: layer.paint, x: borderLeft + placement.x, y: borderTop + placement.y,
+          width: placement.width, height: placement.height });
+      }
     } else if (layer.kind === 'url' && options.includeBackgroundImages) {
       const assetId = bgAssetIds[layer.urlIndex] ?? (layer.urlIndex === 0 ? raw.backgroundAssetId : undefined);
       if (assetId) {
-        const sizeVal = bgSizes[layer.urlIndex] ?? bgSizes[0] ?? 'auto';
-        const repeatVal = bgRepeats[layer.urlIndex] ?? bgRepeats[0] ?? 'repeat';
+        const sizeVal = ofLayer(bgSizes, layer.layerIndex) ?? 'auto';
+        const repeatVal = ofLayer(bgRepeats, layer.layerIndex) ?? 'repeat';
         fillTarget.push({
           type: 'IMAGE',
           imageAssetId: assetId,
@@ -680,5 +699,6 @@ export function mapVisualStyles(
     ...(parsedClipPath ? { parsedClipPath } : {}),
     blendMode: mapBlendMode(raw.visual.mixBlendMode),
     unsupportedCss,
+    ...(backgroundStrips.length ? { backgroundStrips } : {}),
   };
 }

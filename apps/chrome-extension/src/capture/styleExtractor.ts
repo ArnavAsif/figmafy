@@ -34,7 +34,7 @@ export class ComputedStyleCache {
     return style;
   }
 
-  getPseudo(el: Element, pseudo: '::before' | '::after'): CSSStyleDeclaration | null {
+  getPseudo(el: Element, pseudo: '::before' | '::after' | '::marker'): CSSStyleDeclaration | null {
     try {
       return window.getComputedStyle(el, pseudo);
     } catch {
@@ -311,29 +311,87 @@ export function extractLayoutStyles(style: CSSStyleDeclaration, tagName?: string
 /**
  * Cleans CSS pseudo-element `content` values like `"★"` or `""` -> string | null.
  */
-export function parsePseudoContent(rawContent: string | undefined): string | null {
+export interface PseudoContentContext {
+  /** Computed `quotes` of the pseudo-element (`auto` uses the language default). */
+  quotes?: string;
+  /** Quote nesting depth: open quotes already started by ancestors. */
+  depth?: number;
+  /** Element language, for `quotes: auto`. */
+  lang?: string;
+  /** Reads `attr(name)`. */
+  attr?: (name: string) => string | null;
+}
+
+const LOCALE_QUOTES: Record<string, string[]> = {
+  en: ['\u201c', '\u201d', '\u2018', '\u2019'],
+  de: ['\u201e', '\u201c', '\u201a', '\u2018'],
+  fr: ['\u00ab\u00a0', '\u00a0\u00bb', '\u2039\u00a0', '\u00a0\u203a'],
+  ru: ['\u00ab', '\u00bb', '\u201e', '\u201c'],
+  ja: ['\u300c', '\u300d', '\u300e', '\u300f'],
+  zh: ['\u201c', '\u201d', '\u2018', '\u2019'],
+};
+
+/** The open and close marks per nesting level, from `quotes` or the language. */
+export function quotePairs(quotes: string | undefined, lang = 'en'): string[][] {
+  const custom: string[] = [];
+  if (quotes && quotes !== 'auto' && quotes !== 'none') {
+    for (const match of quotes.matchAll(/"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'/g)) {
+      custom.push((match[1] ?? match[2] ?? '').replace(/\\(.)/g, '$1'));
+    }
+  }
+  if (quotes === 'none') return [];
+  const marks = custom.length >= 2 ? custom : LOCALE_QUOTES[lang.toLowerCase().split('-')[0]!] ?? LOCALE_QUOTES.en!;
+  const pairs: string[][] = [];
+  for (let i = 0; i + 1 < marks.length; i += 2) pairs.push([marks[i]!, marks[i + 1]!]);
+  return pairs;
+}
+
+/**
+ * Text drawn by a computed `content` value: quoted strings, `open-quote` and
+ * `close-quote` (native `<q>` marks), and `attr()`. Returns null when it has
+ * a part this cannot resolve (counters, images).
+ */
+export function parsePseudoContent(rawContent: string | undefined, context: PseudoContentContext = {}): string | null {
   if (!rawContent || rawContent === 'none' || rawContent === 'normal') return null;
   // A computed value is one or more quoted strings, optionally followed by
   // "/ alt text" for screen readers (Apple: `"\f301" / ""`). Only the part
   // before the slash is drawn.
   let text = '';
-  let strings = 0;
+  let parts = 0;
+  const pairs = () => quotePairs(context.quotes, context.lang);
+  const depth = context.depth ?? 0;
   for (let i = 0; i < rawContent.length; i++) {
     const ch = rawContent[i]!;
     if (/\s/.test(ch)) continue;
     if (ch === '/') break;
-    if (ch !== '"' && ch !== "'") return null;
-    let j = i + 1;
-    let value = '';
-    while (j < rawContent.length && rawContent[j] !== ch) {
-      if (rawContent[j] === '\\' && j + 1 < rawContent.length) j++;
-      value += rawContent[j];
-      j++;
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      let value = '';
+      while (j < rawContent.length && rawContent[j] !== ch) {
+        if (rawContent[j] === '\\' && j + 1 < rawContent.length) j++;
+        value += rawContent[j];
+        j++;
+      }
+      if (j >= rawContent.length) return null;
+      text += value;
+      parts++;
+      i = j;
+      continue;
     }
-    if (j >= rawContent.length) return null;
-    text += value;
-    strings++;
-    i = j;
+    const word = /^(no-open-quote|no-close-quote|open-quote|close-quote|attr\(\s*([\w-]+)\s*\))/i.exec(rawContent.slice(i));
+    if (!word) return null;
+    const token = word[1]!.toLowerCase();
+    const list = pairs();
+    if (token === 'open-quote') {
+      text += list.length ? list[Math.min(depth, list.length - 1)]![0] : '';
+    } else if (token === 'close-quote') {
+      // The close mark of the quote this level opened.
+      text += list.length ? list[Math.min(Math.max(0, depth - 1), list.length - 1)]![1] : '';
+    } else if (token.startsWith('attr')) {
+      text += context.attr?.(word[2]!) ?? '';
+    }
+    parts++;
+    i += word[0].length - 1;
   }
-  return strings ? text : null;
+  return parts ? text : null;
 }

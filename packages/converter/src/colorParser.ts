@@ -113,6 +113,92 @@ function oklabToSrgb(L: number, a: number, b: number): { r: number; g: number; b
   };
 }
 
+type Vec3 = [number, number, number];
+
+function mul(m: number[], v: Vec3): Vec3 {
+  return [
+    m[0]! * v[0] + m[1]! * v[1] + m[2]! * v[2],
+    m[3]! * v[0] + m[4]! * v[1] + m[5]! * v[2],
+    m[6]! * v[0] + m[7]! * v[1] + m[8]! * v[2],
+  ];
+}
+
+// CSS Color 4 matrices (https://www.w3.org/TR/css-color-4/#color-conversion-code).
+const XYZ_D65_TO_LINEAR_SRGB = [
+  3.2409699419045226, -1.537383177570094, -0.4986107602930034,
+  -0.9692436362808796, 1.8759675015077202, 0.04155505740717559,
+  0.05563007969699366, -0.20397695888897652, 1.0569715142428786,
+];
+const D50_TO_D65 = [
+  0.955473421488075, -0.02309845494876471, 0.06325924320057072,
+  -0.0283697093338637, 1.0099953980813041, 0.021041441191917323,
+  0.012314014864481998, -0.020507649298898964, 1.330365926242124,
+];
+const LINEAR_P3_TO_XYZ = [
+  0.4865709486482162, 0.26566769316909306, 0.1982172852343625,
+  0.2289745640697488, 0.6917385218365064, 0.079286914093745,
+  0, 0.04511338185890264, 1.043944368900976,
+];
+const LINEAR_REC2020_TO_XYZ = [
+  0.6369580483012914, 0.14461690358620832, 0.1688809751641721,
+  0.2627002120112671, 0.6779980715188708, 0.05930171646986196,
+  0, 0.028072693049087428, 1.060985057710791,
+];
+const LINEAR_A98_TO_XYZ = [
+  0.5766690429101305, 0.1855582379065463, 0.1882286462349947,
+  0.29734497525053605, 0.6273635662554661, 0.07529145849399788,
+  0.02703136138641234, 0.07068885253582723, 0.9913375368376388,
+];
+const LINEAR_PROPHOTO_TO_XYZ_D50 = [
+  0.7977604896723027, 0.13518583717574031, 0.0313493495815248,
+  0.2880711282292934, 0.7118432178101014, 0.00008565396060525902,
+  0, 0, 0.8251046025104601,
+];
+
+function xyzD65ToSrgb(xyz: Vec3): { r: number; g: number; b: number } {
+  const [r, g, b] = mul(XYZ_D65_TO_LINEAR_SRGB, xyz);
+  return { r: clamp01(linearToSrgb(r)), g: clamp01(linearToSrgb(g)), b: clamp01(linearToSrgb(b)) };
+}
+
+/** CIE Lab (D50, as CSS lab() uses) to sRGB. */
+function labToSrgb(L: number, a: number, b: number): { r: number; g: number; b: number } {
+  const k = 24389 / 27;
+  const e = 216 / 24389;
+  const fy = (L + 16) / 116;
+  const fx = a / 500 + fy;
+  const fz = fy - b / 200;
+  const xr = fx ** 3 > e ? fx ** 3 : (116 * fx - 16) / k;
+  const yr = L > k * e ? fy ** 3 : L / k;
+  const zr = fz ** 3 > e ? fz ** 3 : (116 * fz - 16) / k;
+  const d50: Vec3 = [xr * 0.3457 / 0.3585, yr, zr * (1 - 0.3457 - 0.3585) / 0.3585];
+  return xyzD65ToSrgb(mul(D50_TO_D65, d50));
+}
+
+function gammaToLinear(c: number, gamma: 'srgb' | 'a98' | 'prophoto' | 'rec2020'): number {
+  const sign = c < 0 ? -1 : 1;
+  const v = Math.abs(c);
+  if (gamma === 'a98') return sign * v ** (563 / 256);
+  if (gamma === 'prophoto') return v <= 16 / 512 ? c / 16 : sign * v ** 1.8;
+  if (gamma === 'rec2020') {
+    const alpha = 1.09929682680944;
+    const beta = 0.018053968510807;
+    return v < beta * 4.5 ? c / 4.5 : sign * ((v + alpha - 1) / alpha) ** (1 / 0.45);
+  }
+  return v <= 0.04045 ? c / 12.92 : sign * ((v + 0.055) / 1.055) ** 2.4;
+}
+
+/** A channel token: a number, a percentage of `percentOf`, or `none` (0). */
+function channel(token: string, percentOf: number): number {
+  if (token === 'none') return 0;
+  return token.endsWith('%') ? (parseFloat(token) / 100) * percentOf : parseFloat(token);
+}
+
+/** Splits `a b c / alpha` (CSS Color 4) into channel tokens and alpha. */
+function colorArgs(body: string): { parts: string[]; alpha: string | undefined } {
+  const [main = '', alpha] = body.split('/');
+  return { parts: main.replace(/,/g, ' ').trim().split(/\s+/).filter(Boolean), alpha: alpha?.trim() };
+}
+
 function parseAngleDegToken(token: string): number {
   const val = parseFloat(token);
   if (!Number.isFinite(val)) return 0;
@@ -243,24 +329,71 @@ export function parseCssColor(raw: string | undefined): RGBA | null {
     }
   }
 
-  // color(srgb r g b [/ alpha]) or color(display-p3 r g b [/ alpha])
-  const colorFnMatch = /^color\(\s*(srgb|srgb-linear|display-p3)\s+([^)]+)\)$/.exec(str);
-  if (colorFnMatch && colorFnMatch[2]) {
-    const space = colorFnMatch[1];
-    const slashParts = colorFnMatch[2].trim().split('/');
-    const parts = slashParts[0]!.trim().split(/\s+/).filter(Boolean);
+  // lab(L a b [/ alpha]) and lch(L C H [/ alpha]): CIE Lab with a D50 white.
+  // Chrome serializes many colours this way (shadcn/ui: lab(0 0 0)).
+  const labMatch = /^(lab|lch)\(([^)]+)\)$/.exec(str);
+  if (labMatch && labMatch[2]) {
+    const { parts, alpha } = colorArgs(labMatch[2]);
     if (parts.length >= 3) {
-      const parseC = (t: string) => (t.endsWith('%') ? parseFloat(t) / 100 : parseFloat(t));
-      let r = parseC(parts[0]!);
-      let g = parseC(parts[1]!);
-      let b = parseC(parts[2]!);
-      if ([r, g, b].every(Number.isFinite)) {
-        if (space === 'srgb-linear') {
-          r = linearToSrgb(r);
-          g = linearToSrgb(g);
-          b = linearToSrgb(b);
+      const L = channel(parts[0]!, 100);
+      let a: number;
+      let b: number;
+      if (labMatch[1] === 'lab') {
+        a = channel(parts[1]!, 125);
+        b = channel(parts[2]!, 125);
+      } else {
+        const C = channel(parts[1]!, 150);
+        const h = parts[2] === 'none' ? 0 : (parseAngleDegToken(parts[2]!) * Math.PI) / 180;
+        a = C * Math.cos(h);
+        b = C * Math.sin(h);
+      }
+      if ([L, a, b].every(Number.isFinite)) return { ...labToSrgb(L, a, b), a: parseAlpha(alpha) };
+    }
+  }
+
+  // hwb(H W B [/ alpha])
+  const hwbMatch = /^hwb\(([^)]+)\)$/.exec(str);
+  if (hwbMatch && hwbMatch[1]) {
+    const { parts, alpha } = colorArgs(hwbMatch[1]);
+    if (parts.length >= 3) {
+      const hue = parts[0] === 'none' ? 0 : parseAngleDegToken(parts[0]!);
+      const w = Math.max(0, channel(parts[1]!, 100) / 100);
+      const bl = Math.max(0, channel(parts[2]!, 100) / 100);
+      if ([hue, w, bl].every(Number.isFinite)) {
+        if (w + bl >= 1) {
+          const gray = w / (w + bl);
+          return { r: gray, g: gray, b: gray, a: parseAlpha(alpha) };
         }
-        return { r: clamp01(r), g: clamp01(g), b: clamp01(b), a: parseAlpha(slashParts[1]) };
+        const base = hslToRgb(hue, 100, 50);
+        const mix = (c: number) => clamp01(c * (1 - w - bl) + w);
+        return { r: mix(base.r), g: mix(base.g), b: mix(base.b), a: parseAlpha(alpha) };
+      }
+    }
+  }
+
+  // color(<space> r g b [/ alpha])
+  const colorFnMatch = /^color\(\s*([a-z0-9-]+)\s+([^)]+)\)$/.exec(str);
+  if (colorFnMatch && colorFnMatch[2]) {
+    const space = colorFnMatch[1]!;
+    const { parts, alpha } = colorArgs(colorFnMatch[2]);
+    if (parts.length >= 3) {
+      const v: Vec3 = [channel(parts[0]!, 1), channel(parts[1]!, 1), channel(parts[2]!, 1)];
+      if (v.every(Number.isFinite)) {
+        const a = parseAlpha(alpha);
+        const lin = (gamma: Parameters<typeof gammaToLinear>[1]): Vec3 =>
+          [gammaToLinear(v[0], gamma), gammaToLinear(v[1], gamma), gammaToLinear(v[2], gamma)];
+        let rgb: { r: number; g: number; b: number } | undefined;
+        switch (space) {
+          case 'srgb': rgb = { r: clamp01(v[0]), g: clamp01(v[1]), b: clamp01(v[2]) }; break;
+          case 'srgb-linear': rgb = { r: clamp01(linearToSrgb(v[0])), g: clamp01(linearToSrgb(v[1])), b: clamp01(linearToSrgb(v[2])) }; break;
+          case 'display-p3': rgb = xyzD65ToSrgb(mul(LINEAR_P3_TO_XYZ, lin('srgb'))); break;
+          case 'rec2020': rgb = xyzD65ToSrgb(mul(LINEAR_REC2020_TO_XYZ, lin('rec2020'))); break;
+          case 'a98-rgb': rgb = xyzD65ToSrgb(mul(LINEAR_A98_TO_XYZ, lin('a98'))); break;
+          case 'prophoto-rgb': rgb = xyzD65ToSrgb(mul(D50_TO_D65, mul(LINEAR_PROPHOTO_TO_XYZ_D50, lin('prophoto')))); break;
+          case 'xyz': case 'xyz-d65': rgb = xyzD65ToSrgb(v); break;
+          case 'xyz-d50': rgb = xyzD65ToSrgb(mul(D50_TO_D65, v)); break;
+        }
+        if (rgb) return { ...rgb, a };
       }
     }
   }
@@ -642,29 +775,30 @@ export function parseCssGradient(backgroundImage: string | undefined): GradientP
  */
 export function parseCssBackgroundLayers(
   backgroundImage: string | undefined,
-): Array<{ kind: 'gradient'; paint: GradientPaint } | { kind: 'url'; url: string; urlIndex: number }> {
+): Array<{ kind: 'gradient'; paint: GradientPaint; layerIndex: number } | { kind: 'url'; url: string; urlIndex: number; layerIndex: number }> {
   if (!backgroundImage || backgroundImage === 'none') return [];
 
   const layers = splitTopLevelCommas(backgroundImage);
   const parsedTopToBottom: Array<
-    { kind: 'gradient'; paint: GradientPaint } | { kind: 'url'; url: string; urlIndex: number }
+    | { kind: 'gradient'; paint: GradientPaint; layerIndex: number }
+    | { kind: 'url'; url: string; urlIndex: number; layerIndex: number }
   > = [];
   let urlIndex = 0;
 
-  for (const layer of layers) {
+  for (const [layerIndex, layer] of layers.entries()) {
     const trimmed = layer.trim();
     if (!trimmed || trimmed === 'none') continue;
 
     const grad = parseSingleCssGradient(trimmed);
     if (grad) {
-      parsedTopToBottom.push({ kind: 'gradient', paint: grad });
+      parsedTopToBottom.push({ kind: 'gradient', paint: grad, layerIndex });
       continue;
     }
 
     const urlMatch = /url\(\s*(?:"([^"]+)"|'([^']+)'|([^)"'\s]+))\s*\)/i.exec(trimmed);
     const url = urlMatch?.[1] ?? urlMatch?.[2] ?? urlMatch?.[3];
     if (url) {
-      parsedTopToBottom.push({ kind: 'url', url: url.trim(), urlIndex });
+      parsedTopToBottom.push({ kind: 'url', url: url.trim(), urlIndex, layerIndex });
       urlIndex += 1;
     }
   }

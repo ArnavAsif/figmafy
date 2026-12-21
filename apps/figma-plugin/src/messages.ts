@@ -42,6 +42,8 @@ export interface TextWrappingMismatchRecord {
   expectedLines: number;
   actualLines: number;
   fontUsed: string;
+  /** Chrome's line breaks were kept as soft line breaks because Figma wrapped differently. */
+  measuredBreaksApplied?: boolean;
 }
 
 export interface ImportSummaryReport {

@@ -88,7 +88,9 @@ export const DEFAULT_CAPTURE_OPTIONS: CaptureOptions = {
   detectFlexboxAndGrid: true,
   generateAutoLayoutHints: true,
   hideWidgets: true,
-  motionMode: 'auto',
+  // Recorded GIFs of moving areas come out blurred and cut. Captures stay
+  // static, editable layers unless the user turns recording on.
+  motionMode: 'off',
   includeBordersAndShadows: true,
   captureLinksAndButtons: true,
   pauseAnimations: true,
@@ -254,8 +256,10 @@ export interface RawElementNode {
   href?: string;
   inputType?: string;
   placeholder?: string;
+  /** The `::placeholder` colour and opacity, when they differ from the control's text. */
+  placeholderStyle?: { color: string; opacity: number };
   ariaLabel?: string;
-  isPseudo?: 'before' | 'after';
+  isPseudo?: 'before' | 'after' | 'marker';
   isTextLeaf?: boolean;
   isShadowHost?: boolean;
   /** Visible direct text belonging to this node (never duplicated across ancestors) */
@@ -318,7 +322,9 @@ export interface CaptureWarning {
     | 'SVG_FALLBACK'
     | 'LARGE_IMAGE'
     | 'SIMULATED_VIEWPORT_NOTE'
-    | 'VISUAL_MISMATCH';
+    | 'VISUAL_MISMATCH'
+    /** A visible canvas read back with no pixels (WebGL clears its buffer after drawing). */
+    | 'BLANK_CANVAS';
   message: string;
   nodeId?: string;
   detail?: string;
