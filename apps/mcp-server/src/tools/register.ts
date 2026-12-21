@@ -485,6 +485,48 @@ export function registerTools(server: McpServer, ctx: ToolContext): void {
     }
   });
 
+  server.registerTool('copy_to_figma_clipboard', {
+    title: 'Copy a capture to the clipboard for Figma',
+    description: 'Copies one finished capture to the system clipboard in Figma\'s paste format, through the Chrome extension. The user then pastes it onto a Figma Design canvas with Ctrl+V (Cmd+V on Mac). Unlike import_to_figma, the paste keeps the website\'s font names when Figma lacks the fonts (they show as missing fonts the user can install or replace), and needs no Figma plugin. It overwrites the user\'s clipboard.',
+    inputSchema: {
+      jobId: z.string().max(80).optional().describe('Job with the capture; its first successful item unless itemKey is given.'),
+      itemKey: z.string().max(120).optional(),
+      captureId: z.string().max(80).optional().describe('Capture to copy instead of a job item.'),
+    },
+  }, async ({ jobId, itemKey, captureId }) => {
+    try {
+      let id = captureId;
+      let label = captureId;
+      if (!id) {
+        if (!jobId) throw new Error('Pass jobId or captureId.');
+        const job = ctx.jobs.get(jobId);
+        if (!job) throw new Error(`Job ${jobId} was not found.`);
+        const item = itemKey ? job.items.find(i => i.key === itemKey)
+          : job.items.find(i => i.capture.state === 'done' && i.capture.captureId);
+        if (!item) throw new Error(itemKey ? `Item ${itemKey} was not found in job ${jobId}.` : `Job ${jobId} has no finished capture.`);
+        if (!item.capture.captureId) throw new Error(`Item ${item.key} has no finished capture.`);
+        id = item.capture.captureId;
+        label = `${item.url} (${item.frameName})`;
+      }
+      const doc = ctx.jobs.store.loadCaptureDocument(id);
+      if (!doc) throw new Error(`Capture ${id} is no longer stored. Capture the page again.`);
+      const { result } = await ctx.bridge.request({ role: 'extension' }, 'copyToClipboard', {}, {
+        timeoutMs: 180_000,
+        payload: JSON.stringify(doc),
+      });
+      const copied = result as { missing?: number; rasterized?: number };
+      return ok({
+        copied: true,
+        capture: label,
+        missingImages: copied.missing ?? 0,
+        svgsSavedAsImages: copied.rasterized ?? 0,
+        nextStep: 'Ask the user to click an empty spot on a Figma Design canvas and press Ctrl+V (Cmd+V on Mac). Fonts Figma lacks keep their names and appear in Figma\'s missing-font list. The clipboard holds this design until the user copies something else.',
+      });
+    } catch (error) {
+      return fail(error);
+    }
+  });
+
   server.registerTool('get_figma_file_link', {
     title: 'Get Figma file link',
     description: 'Returns the figma.com link of a connected file or of a job\'s imported frames, when Figma makes it available to the plugin. Links are never guessed.',

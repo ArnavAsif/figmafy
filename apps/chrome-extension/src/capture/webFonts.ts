@@ -4,6 +4,7 @@ import { encodePathCommandsBlob } from '@open-pencil/fig/node-change';
 import { uint8ArrayToBase64 } from '@web2figma/asset-manager';
 import { isGenericFamily } from '@web2figma/converter';
 import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
+import { INTER_FALLBACK_FACE } from '../utils/fontFallback.js';
 
 type Face = { family: string; min: number; max: number; italic: boolean };
 type FontRequest = { sample: TypographyStyle; styles: Set<TypographyStyle>; chars: Set<string> };
@@ -183,13 +184,75 @@ async function load(url: string, signal: AbortSignal) {
   const family = separateFace ? font.familyName : preferred;
   const style = separateFace ? undefined : subfamily;
   const postscript = font.postscriptName;
-  return { font, family, preferred, style, variable, postscript };
+  return { font, bytes, family, preferred, style, variable, postscript, cssName: false };
+}
+
+// Compares names without case, spaces, dashes or underscores ("Source Code Pro"
+// and "SourceCodePro" name the same family).
+function loose(family: string) {
+  return normalize(family).replace(/[\s_-]+/g, '');
+}
+
+let probes = 0;
+
+/**
+ * Finds the CSS families this font file renders when the page's stylesheets
+ * are cross-origin and the file's own name differs from the CSS name (Stripe
+ * serves "sohne-var" from a file named "Copyright Klim Type Foundry"). The file
+ * is loaded under a private name and measured against each family: identical
+ * advance widths for the same text mean the browser drew that family with it.
+ */
+async function probeFamilies(bytes: Uint8Array, variable: boolean, italic: boolean, weight: number,
+  requests: FontRequest[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  if (typeof FontFace === 'undefined' || !document.fonts || !requests.length) return found;
+  const name = `figmafy-probe-${++probes}`;
+  const face = new FontFace(name, bytes.slice().buffer, {
+    weight: variable ? '1 1000' : String(weight), style: italic ? 'italic' : 'normal',
+  });
+  try {
+    await face.load();
+    document.fonts.add(face);
+    const ctx = document.createElement('canvas').getContext('2d');
+    if (!ctx) return found;
+    for (const request of requests) {
+      const t = request.sample;
+      if (found.has(normalize(t.fontFamily))) continue;
+      const sample = ([...request.chars].join('').trim() + 'Hamburgefonstiv 0123').slice(0, 40);
+      const prefix = (t.fontStyle === 'ITALIC' ? 'italic ' : '') + t.fontWeight + ' 48px ';
+      const width = (family: string) => {
+        ctx.font = prefix + JSON.stringify(family) + ', monospace';
+        return ctx.measureText(sample).width;
+      };
+      const probe = width(name);
+      ctx.font = prefix + 'monospace';
+      if (Math.abs(probe - ctx.measureText(sample).width) < 0.01) continue;
+      if (Math.abs(probe - width(t.fontFamily)) < 0.05) found.add(normalize(t.fontFamily));
+    }
+  } catch { /* Fonts the browser rejects cannot be matched this way. */ } finally {
+    document.fonts.delete(face);
+  }
+  return found;
 }
 
 export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSignal) {
   if (typeof CSSFontFaceRule === 'undefined' || !performance.getEntriesByType) return;
   const requests = collectText(doc.root);
   if (!requests.size) return;
+  // Families the page itself loaded. Figma rarely has these installed.
+  const webFamilies = new Set(Array.from(document.fonts ?? [])
+    .filter(face => face.status === 'loaded').map(face => normalize(face.family)));
+  try {
+    await matchWebFonts(doc, signal, requests);
+  } finally {
+    for (const request of requests.values()) {
+      if (!webFamilies.has(normalize(request.sample.fontFamily))) continue;
+      for (const item of request.styles) item.fontFaceId ??= INTER_FALLBACK_FACE;
+    }
+  }
+}
+
+async function matchWebFonts(doc: Web2FigmaDocument, signal: AbortSignal, requests: Map<string, FontRequest>) {
   const names = () => [...new Set([...requests.values()].map(r => r.sample.fontFamily))];
   const families = new Set(names().map(normalize));
   const entries = [...sources()].filter(([, faces]) => !faces.length || faces.some(f => families.has(f.family))).slice(0, 24);
@@ -208,9 +271,16 @@ export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSigna
         const { font } = source;
         if (!faces.length) {
           const weight = font['OS/2']?.usWeightClass || 400;
-          faces.push({ family: normalize(source.preferred),
-            min: font.variationAxes.wght?.min ?? weight, max: font.variationAxes.wght?.max ?? weight,
-            italic: Boolean(font.italicAngle) });
+          const range = { min: font.variationAxes.wght?.min ?? weight, max: font.variationAxes.wght?.max ?? weight };
+          const italic = Boolean(font.italicAngle);
+          const byName = names().filter(f => [source.preferred, source.family].some(n => loose(n) === loose(f)));
+          const matched = byName.length ? new Set(byName.map(normalize))
+            : await probeFamilies(source.bytes, source.variable, italic, weight,
+              [...requests.values()].filter(r => !matches.has(r) && !isGenericFamily(r.sample.fontFamily)));
+          // Keep the CSS name for the layer when the file's name differs.
+          source.cssName = matched.size > 0;
+          if (!matched.size) matched.add(normalize(source.preferred));
+          for (const family of matched) faces.push({ family, ...range, italic });
         }
         for (const request of requests.values()) {
           const t = request.sample;
@@ -251,7 +321,7 @@ export async function captureWebFonts(doc: Web2FigmaDocument, signal: AbortSigna
     const hasGlyphs = Object.keys(glyphs).length > 0;
     if (hasGlyphs) (doc.fontOutlines ??= {})[id] = glyphs;
     for (const item of request.styles) {
-      if (family && family !== item.fontFamily) {
+      if (family && family !== item.fontFamily && !match.fonts[0]!.cssName) {
         item.fontFallbacks = [...new Set([preferred, item.fontFamily, ...item.fontFallbacks])].filter(f => f !== family);
         item.fontFamily = family;
       }

@@ -1,7 +1,9 @@
 import {
+  BRIDGE_HEALTH_PATH,
   BRIDGE_KEEPALIVE_MS,
   BRIDGE_PORTS,
   BRIDGE_PROTOCOL_VERSION,
+  ChunkAssembler,
   chunkPayload,
   parseBridgeMessage,
   type BridgeCaptureParams,
@@ -26,6 +28,7 @@ import {
   hasHostPermission,
   isAutomationCaptureTab,
 } from './automation.js';
+import { copyDesignToClipboard } from './clipboard.js';
 
 /**
  * Connects the extension to the local Figmafy MCP server (ws://localhost:3847)
@@ -53,6 +56,8 @@ let backoffMs = 1000;
 let connecting: Promise<void> | null = null;
 let manualClose = false;
 const requests = new Map<string, AbortController>();
+// Designs sent by the server for the clipboard. Large pages reach tens of MB.
+let incoming = new ChunkAssembler(256 * 1024 * 1024, 2);
 let pingWaiter: ((t: number) => void) | null = null;
 let loaded: Promise<void> | null = null;
 
@@ -173,13 +178,37 @@ function tryPort(candidate: number, hello: BridgeMessage): Promise<{ socket: Web
   });
 }
 
+/**
+ * Chrome lists every refused WebSocket on the extension's Errors page, and
+ * that cannot be caught. A plain HTTP request to the bridge's health path
+ * fails quietly, so only ports that answer get a WebSocket.
+ */
+const PROBE_KEY = 'figmafy_bridge_probe_v1';
+
+async function listening(candidate: number): Promise<boolean> {
+  try {
+    await fetch(`http://localhost:${candidate}${BRIDGE_HEALTH_PATH}`, {
+      mode: 'no-cors', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(1500),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function connectWith(makeHello: (info: BridgeClientInfo) => BridgeMessage): Promise<{ ok: boolean; error?: string; token?: string }> {
   const info = await clientInfo();
   const hello = makeHello(info);
   let lastFailure = 'Figmafy MCP server not found. Make sure Claude is running with Figmafy configured.';
+  // Trust the quiet probe only after it once found a port that then accepted
+  // the WebSocket. Chrome versions that block it keep the direct attempts.
+  const trusted = Boolean((await chrome.storage.local.get(PROBE_KEY))[PROBE_KEY]);
   for (const candidate of portsToTry()) {
+    const answered = await listening(candidate);
+    if (!answered && trusted) continue;
     const outcome = await tryPort(candidate, hello);
     if ('socket' in outcome) {
+      if (answered && !trusted) await chrome.storage.local.set({ [PROBE_KEY]: true });
       attach(outcome.socket, candidate, outcome.welcome);
       return { ok: true, token: outcome.welcome.token };
     }
@@ -201,6 +230,7 @@ function attach(socket: WebSocket, candidate: number, welcome: Extract<BridgeMes
   socket.onclose = () => {
     if (ws !== socket) return;
     ws = null;
+    incoming = new ChunkAssembler(256 * 1024 * 1024, 2);
     stopKeepalive();
     for (const controller of requests.values()) controller.abort();
     requests.clear();
@@ -294,6 +324,11 @@ async function onMessage(raw: string): Promise<void> {
     requests.get(msg.id)?.abort();
     return;
   }
+  if (msg.type === 'chunk') {
+    const error = incoming.push(msg);
+    if (error) incoming.prune(0);
+    return;
+  }
   if (msg.type !== 'req') return;
   const controller = new AbortController();
   requests.set(msg.id, controller);
@@ -324,14 +359,24 @@ async function onMessage(raw: string): Promise<void> {
       send({ type: 'res', id: msg.id, ok: true, result });
     } else if (msg.method === 'listTabs') {
       send({ type: 'res', id: msg.id, ok: true, result: await automationListTabs() });
+    } else if (msg.method === 'copyToClipboard') {
+      const document = msg.transfer ? incoming.take(msg.transfer) : undefined;
+      if (!document) throw new AutomationError('BAD_REQUEST', 'The design did not arrive completely.');
+      const result = await copyDesignToClipboard(document);
+      send({ type: 'res', id: msg.id, ok: true, result });
     } else if (msg.method === 'ping') {
       send({ type: 'res', id: msg.id, ok: true, result: { ok: true } });
+    } else if (msg.method === 'reloadExtension') {
+      // Loads a rebuilt unpacked extension and clears a stuck capture lock.
+      send({ type: 'res', id: msg.id, ok: true, result: { version: chrome.runtime.getManifest().version } });
+      setTimeout(() => chrome.runtime.reload(), 200);
     } else {
       respondError(msg.id, 'UNSUPPORTED', `The extension does not support ${msg.method}.`);
     }
   } catch (error) {
     if (error instanceof AutomationError) respondError(msg.id, error.code, error.message);
-    else respondError(msg.id, controller.signal.aborted ? 'CANCELLED' : 'CAPTURE_FAILED', error instanceof Error ? error.message : String(error));
+    else respondError(msg.id, controller.signal.aborted ? 'CANCELLED' : msg.method === 'capture' ? 'CAPTURE_FAILED' : 'INTERNAL',
+      error instanceof Error ? error.message : String(error));
   } finally {
     requests.delete(msg.id);
     if (msg.method === 'capture') {

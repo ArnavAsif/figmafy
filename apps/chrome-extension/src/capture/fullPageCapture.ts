@@ -2,6 +2,7 @@ import type { CaptureOptions, CaptureWarning } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
 import { EXTENSION_IGNORE_ATTR } from './visibility.js';
 import { captureVisibleSurfaces } from './captureEmbeds.js';
+import { entersFromBelow, snapshotPinnedState, type PinnedSnapshot } from './captureState.js';
 
 export interface SavedPageState {
   scrollX: number;
@@ -14,6 +15,8 @@ export interface FullPagePrepResult {
   height: number;
   revealedElements: Set<HTMLElement>;
   visibleTransforms: Map<HTMLElement, string>;
+  scrollTransforms: Map<HTMLElement, ScrollTransform>;
+  pinned?: PinnedSnapshot;
   canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement>;
   restoreLazyImages: () => void;
 }
@@ -50,18 +53,21 @@ function scrollInstant(x: number, y: number): void {
 }
 
 // Scripted parallax can keep easing back for many frames after scrollY
-// reaches zero. Wait only for visible transformed content, with a hard cap
-// for scripts that animate continuously.
-async function settleTopTransforms(signal: AbortSignal) {
-  const targets = Array.from(document.querySelectorAll<HTMLElement>('[style*="transform"]'))
+// reaches zero, also for sections far below the fold that a scroll handler
+// moved (Docker). Wait for visible transformed content and for those
+// scroll-linked elements, with a hard cap for scripts that animate forever.
+async function settleTopTransforms(signal: AbortSignal, scrollLinked: Iterable<HTMLElement> = []) {
+  const onScreen = Array.from(document.querySelectorAll<HTMLElement>('[style*="transform"]'))
     .filter(el => {
       const r = el.getBoundingClientRect();
       return r.bottom > 0 && r.top < window.innerHeight && r.width >= 80 && r.height >= 24;
     }).slice(0, 32);
+  const linked = Array.from(scrollLinked).filter(el => el.isConnected).slice(0, 64);
+  const targets = [...new Set([...onScreen, ...linked])];
   if (!targets.length) return;
   let last = targets.map(el => el.getBoundingClientRect());
   let stable = 0;
-  for (let i = 0; i < 25 && stable < 2; i++) {
+  for (let i = 0; i < (linked.length ? 75 : 25) && stable < 2; i++) {
     await sleep(40, signal);
     const next = targets.map(el => el.getBoundingClientRect());
     const moving = next.some((r, j) => Math.abs(r.left - last[j]!.left) > 0.15 ||
@@ -209,6 +215,78 @@ function promoteLazyImagesToEager(): () => void {
   };
 }
 
+export interface ScrollTransform {
+  /** The most settled inline transform seen while the element was on screen. */
+  value: string;
+  deviation: number;
+  /** Largest distance from identity seen, to recognise a reveal in progress. */
+  furthest: number;
+  /** False once the element moved sideways, rotated or skewed (carousels, marquees). */
+  vertical: boolean;
+  /** First seen during the sweep, below the first screen. */
+  belowFold: boolean;
+  /** The computed transform on the first screen, before the sweep. */
+  initial?: string;
+}
+
+/**
+ * The pose to capture. A reveal eases toward identity as it scrolls into view
+ * but the sweep moves on before it arrives (Docker stops 20-50px short), so a
+ * transform that closed most of its distance to identity is captured at rest.
+ */
+export function settledScrollPose(pose: ScrollTransform): { value: string; deviation: number } {
+  const revealing = pose.furthest >= 8 && pose.deviation <= pose.furthest * 0.6;
+  return revealing || (pose.belowFold && entersFromBelow(pose.value)) ? { value: 'none', deviation: 0 } : pose;
+}
+
+
+/** Distance of a vertical translate/scale transform from identity, or null for other transforms. */
+export function transformDeviation(transform: string): number | null {
+  if (!transform || transform === 'none') return 0;
+  let m: DOMMatrixReadOnly;
+  try {
+    m = new DOMMatrixReadOnly(transform);
+  } catch {
+    return null;
+  }
+  if (!m.is2D || Math.abs(m.b) > 1e-3 || Math.abs(m.c) > 1e-3 || Math.abs(m.e) > 0.5) return null;
+  return Math.abs(m.f) + 100 * (Math.abs(m.a - 1) + Math.abs(m.d - 1));
+}
+
+/**
+ * Scroll-linked reveals (Docker sections slide up 120px and grow from 96%) are
+ * written as inline transforms by scroll handlers. At the top of the page the
+ * lower sections sit in their offset "before" pose and overlap each other.
+ * Keep the pose closest to identity seen while each element was on screen.
+ */
+function recordScrollTransforms(seen: Map<HTMLElement, ScrollTransform>, viewportH: number, belowFold: boolean): void {
+  try {
+    for (const el of Array.from(document.querySelectorAll<HTMLElement>('[style*="transform"]'))) {
+      if (!el.style.transform) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > viewportH) continue;
+      const value = getComputedStyle(el).transform;
+      const deviation = transformDeviation(value);
+      const known = seen.get(el);
+      const initial = belowFold ? undefined : value;
+      if (deviation === null) {
+        if (!known) seen.set(el, { value, deviation: Infinity, furthest: Infinity, vertical: false, belowFold, initial });
+        else known.vertical = false;
+      } else if (!known) {
+        seen.set(el, { value, deviation, furthest: deviation, vertical: true, belowFold, initial });
+      } else if (known.vertical) {
+        known.furthest = Math.max(known.furthest, deviation);
+        if (deviation < known.deviation) {
+          known.value = value;
+          known.deviation = deviation;
+        }
+      }
+    }
+  } catch {
+    // Best-effort pose tracking
+  }
+}
+
 /**
  * Records elements currently intersecting the viewport that have animated to visible (`opacity >= 0.8`)
  * and carry animation/transition/transform/reveal styling, so returning to y = 0 cannot re-hide them.
@@ -295,6 +373,7 @@ export async function prepareFullPageForCapture(
   const restoreLazyImages = promoteLazyImagesToEager();
   const revealedElements = new Set<HTMLElement>();
   const visibleTransforms = new Map<HTMLElement, string>();
+  const scrollTransforms = new Map<HTMLElement, ScrollTransform>();
 
   try {
     document.documentElement.style.scrollBehavior = 'auto';
@@ -306,6 +385,8 @@ export async function prepareFullPageForCapture(
     // Record initially visible hero elements at y = 0
     scrollInstant(0, 0);
     recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
+    recordScrollTransforms(scrollTransforms, viewportH, false);
+    const pinned = snapshotPinnedState();
 
     // Only scroll if the page actually extends below the viewport
     if (initialDims.height > viewportH + 40) {
@@ -328,6 +409,7 @@ export async function prepareFullPageForCapture(
 
         await sleep(options.scrollStepDelayMs, machine.signal);
         recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
+        recordScrollTransforms(scrollTransforms, viewportH, true);
 
         // Update height, but cap runaway infinite-scroll growth at 3x initial height or 45,000px
         const updated = getFullPageDimensions();
@@ -386,7 +468,8 @@ export async function prepareFullPageForCapture(
       scrollInstant(0, 0);
     }
     if (onBeforeReturnToTop && initialDims.height > viewportH + 40) {
-      await settleTopTransforms(machine.signal);
+      await settleTopTransforms(machine.signal,
+        [...scrollTransforms].filter(([, pose]) => pose.vertical).map(([el]) => el));
     }
 
     const finalDims = getFullPageDimensions();
@@ -395,6 +478,8 @@ export async function prepareFullPageForCapture(
       height: finalDims.height,
       revealedElements,
       visibleTransforms,
+      scrollTransforms,
+      pinned,
       canvasFrames,
       restoreLazyImages,
     };

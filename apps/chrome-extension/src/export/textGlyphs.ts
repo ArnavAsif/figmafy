@@ -1,6 +1,13 @@
 import { base64ToUint8Array } from '@web2figma/asset-manager';
 import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
 import faces from 'virtual:figmafy-outlines';
+import { INTER_FALLBACK_FACE } from '../utils/fontFallback.js';
+
+function nearestInter(weight = 400) {
+  const best = Object.keys(faces).map(Number)
+    .reduce((a, b) => Math.abs(b - weight) < Math.abs(a - weight) ? b : a, 400);
+  return faces[best];
+}
 
 type Style = (type?: TypographyStyle) => { fontName: { family: string; style: string; postscript: string } };
 
@@ -22,15 +29,22 @@ export function createGlyphWriter(blobs: { bytes: Uint8Array }[], outlines?: Web
     for (const char of text) {
       const run = node.textRuns?.find(r => index >= r.start && index < r.end)?.typography ?? t;
       const key = style(run).fontName;
-      const face = run?.fontFaceId ? outlines?.[run.fontFaceId]
+      const face = run?.fontFaceId === INTER_FALLBACK_FACE ? nearestInter(run.fontWeight)
+        : run?.fontFaceId ? outlines?.[run.fontFaceId]
         : key.family.toLowerCase() === 'inter' && run?.fontStyle !== 'ITALIC'
           ? faces[run?.fontWeight ?? 400] : undefined;
       // Without the requested face let Figma resolve the native TEXT style.
       if (!face) return undefined;
       const letter = run?.textTransform === 'UPPER' ? char.toUpperCase()
         : run?.textTransform === 'LOWER' ? char.toLowerCase() : char;
-      const outline = face[/\s/.test(char) ? ' ' : letter] ??
-        (letter === '→' ? faces[run?.fontWeight ?? 400]?.[letter] ?? faces[400]?.[letter] : undefined);
+      // Invisible format characters (word joiner, zero-width space, soft
+      // hyphen) take no room. Without an outline for them the whole layer
+      // would lose its cached glyphs and vanish where Figma lacks the font.
+      const blank = /\p{Cf}/u.test(char) ? face[' '] ?? nearestInter(run?.fontWeight)?.[' '] : undefined;
+      // A character the captured subset lacks is drawn from Inter rather than
+      // dropping the cached glyphs of the whole text.
+      const outline = blank ? { ...blank, advance: 0 } : face[/\s/.test(char) ? ' ' : letter] ??
+        nearestInter(run?.fontWeight)?.[letter] ?? faces[400]?.[letter];
       // Avoid partial words for scripts that need a different shaper.
       if (!outline) return undefined;
       fonts.set(key.family + '\0' + key.style, {

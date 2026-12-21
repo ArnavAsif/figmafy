@@ -27,6 +27,34 @@ function itemLayer(node: RawElementNode): number | null {
   return min;
 }
 
+// Borders are thin guide lines (Stripe's hero grid). Lifting them costs far
+// less than burying a heading, so only area paints keep a wrapper in flow.
+function paintsBox(node: RawElementNode): boolean {
+  const v = node.visual;
+  if (!v) return false;
+  return v.backgroundImage !== 'none' ||
+    !['transparent', 'rgba(0, 0, 0, 0)'].includes(v.backgroundColor) ||
+    (Boolean(v.boxShadow) && v.boxShadow !== 'none');
+}
+
+// Highest positive z-index that a descendant raises into the parent's stacking
+// context. Figma has no cross-branch paint order, so an unpainted wrapper whose
+// item escapes above a sibling layer (Stripe's hero title over its wave canvas)
+// must move above that sibling as a whole.
+function escapingLayer(node: RawElementNode, layeredItems: boolean, depth = 0): number | null {
+  if (depth > 12) return null;
+  let max: number | null = null;
+  for (const child of node.children ?? []) {
+    if (child.isTextLeaf || child.isPseudo) continue;
+    const z = isPositioned(child.geometry.position) || layeredItems ? parseNumericZIndex(child.geometry.zIndex) : null;
+    const value = z !== null ? z
+      : child.geometry.isStackingContext ? null
+      : escapingLayer(child, /^(inline-)?(grid|flex)$/.test(child.layout?.display ?? ''), depth + 1);
+    if (value !== null && value > 0) max = Math.max(max ?? value, value);
+  }
+  return max;
+}
+
 /**
  * Sorts sibling DOM elements into accurate CSS visual paint / stacking order:
  *   Layer 0: Positioned elements with negative z-index (ascending)
@@ -44,6 +72,8 @@ export function sortByVisualStackingOrder(children: RawElementNode[], display = 
   const indexed = children.map((node, domIndex) => {
     const pos = isPositioned(node.geometry.position);
     const z = (pos || layeredItems ? parseNumericZIndex(node.geometry.zIndex) : null) ?? itemLayer(node);
+    const escape = z === null && !pos && node.children?.length && !node.geometry.isStackingContext && !paintsBox(node)
+      ? escapingLayer(node, /^(inline-)?(grid|flex)$/.test(node.layout?.display ?? '')) : null;
 
     let bucket = 1;
     let zSort = 0;
@@ -61,8 +91,18 @@ export function sortByVisualStackingOrder(children: RawElementNode[], display = 
       }
     }
 
-    return { node, domIndex, bucket, zSort };
+    return { node, domIndex, bucket, zSort, escape };
   });
+
+  // Lift an unpainted wrapper only above the explicit layers its items beat,
+  // never above z-index:auto overlays such as sticky headers.
+  for (const item of indexed) {
+    if (item.escape === null) continue;
+    const beaten = indexed.filter((other) => other !== item && other.bucket === 3 && other.zSort <= item.escape!);
+    if (!beaten.length) continue;
+    item.bucket = 3;
+    item.zSort = item.escape;
+  }
 
   // Fast path: skip sort if all children are in normal flow
   const needsSort = indexed.some((item) => item.bucket !== 1);

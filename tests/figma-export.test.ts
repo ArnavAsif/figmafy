@@ -187,6 +187,91 @@ describe('plugin-free Figma exports', () => {
     }
   });
 
+  it('matches a cross-origin font file to its CSS family by measuring and keeps the CSS name', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    label.text = 'Hi';
+    label.textRuns = [];
+    label.typography!.fontFamily = 'sohne-var';
+    label.typography!.fontWeight = 600;
+    const url = 'https://cdn.example.com/assets/Sohne-abc.woff2';
+    const bytes = readFileSync(createRequire(import.meta.url).resolve('@fontsource/inter/files/inter-latin-600-normal.woff2'));
+    // Draws the probe face and "sohne-var" alike, as Chrome does for one file under two names.
+    const canvas = {
+      font: '',
+      measureText(this: { font: string }) {
+        return { width: /figmafy-probe|sohne-var/.test(this.font) ? 40 : 30 };
+      },
+    };
+    const added: unknown[] = [];
+    vi.stubGlobal('CSSFontFaceRule', class {});
+    vi.stubGlobal('FontFace', class { load() { return Promise.resolve(this); } });
+    vi.stubGlobal('document', {
+      styleSheets: [],
+      fonts: Object.assign(new Set([{ family: 'sohne-var', status: 'loaded' }]), {
+        add: (face: unknown) => added.push(face), delete: () => true, check: () => true,
+      }),
+      createElement: () => ({ getContext: () => canvas }),
+    });
+    vi.stubGlobal('performance', { getEntriesByType: () => [{ name: url }] });
+    vi.stubGlobal('fetch', async () => new Response(bytes));
+    try {
+      await captureWebFonts(doc, new AbortController().signal);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(added).toHaveLength(1);
+    expect(label.typography!.fontFamily).toBe('sohne-var');
+    const glyphs = doc.fontOutlines![label.typography!.fontFaceId!]!;
+    expect(Object.keys(glyphs).sort()).toEqual(['H', 'i']);
+    const copy = await figmaClipboard(doc);
+    const text = decodeFigmaData(parseClipboardHtml(copy.html).fig).message.nodeChanges!.find(n => n.type === 'TEXT');
+    expect(text?.fontName?.family).toBe('sohne-var');
+    expect(text?.derivedTextData?.glyphs).toHaveLength(2);
+  });
+
+  it('draws an uncaptured page web font with Inter outlines but keeps its name', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    label.text = 'Hello';
+    label.textRuns = [];
+    label.typography!.fontFamily = 'Wonder';
+    vi.stubGlobal('CSSFontFaceRule', class {});
+    vi.stubGlobal('document', {
+      styleSheets: [],
+      fonts: Object.assign(new Set([{ family: 'Wonder', status: 'loaded' }]), { check: () => true }),
+      createElement: () => ({ getContext: () => null }),
+    });
+    vi.stubGlobal('performance', { getEntriesByType: () => [] });
+    try {
+      await captureWebFonts(doc, new AbortController().signal);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(label.typography!.fontFaceId).toBe('inter-fallback');
+    const copy = await figmaClipboard(doc);
+    const text = decodeFigmaData(parseClipboardHtml(copy.html).fig).message.nodeChanges!.find(n => n.type === 'TEXT');
+    expect(text?.fontName?.family).toBe('Wonder');
+    expect(text?.derivedTextData?.glyphs).toHaveLength(5);
+  });
+
+  it('keeps cached glyphs for text with a word joiner the font subset lacks', async () => {
+    const doc = capture();
+    const label = doc.root.children[0]!;
+    const value = 'tools\u2060—\u2060designed';
+    label.text = value;
+    label.textRuns = [];
+    label.typography!.fontFamily = 'sohne-var';
+    label.typography!.fontFaceId = 'face';
+    doc.fontOutlines = { face: Object.fromEntries([...'tools—designed '].map(char =>
+      [char, { path: 'AA==', advance: 0.5 }])) };
+    const copy = await figmaClipboard(doc);
+    const text = decodeFigmaData(parseClipboardHtml(copy.html).fig).message.nodeChanges!.find(n => n.type === 'TEXT');
+    expect(text?.fontName?.family).toBe('sohne-var');
+    expect(text?.textData?.characters).toBe(value);
+    expect(text?.derivedTextData?.glyphs?.length).toBeGreaterThanOrEqual(value.length - 2);
+  });
+
   it('keeps a custom font editable without caching an unrelated Inter outline', async () => {
     const doc = capture();
     const label = doc.root.children[0]!;

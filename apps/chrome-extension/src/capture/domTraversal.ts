@@ -17,6 +17,7 @@ import {
   extractVideoPosterElement,
 } from '../assets/mediaExtractor.js';
 import type { CaptureStateMachine } from './stateMachine.js';
+import { readMaskIcon } from './maskIcons.js';
 import {
   ComputedStyleCache,
   extractGeometry,
@@ -42,6 +43,34 @@ export interface TraversalResult {
 
 function yieldToMainThread(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function maskIconOf(style: CSSStyleDeclaration, width: number, height: number) {
+  const maskIcon = readMaskIcon(style, width, height);
+  return maskIcon ? { maskIcon } : {};
+}
+
+const noBorder = { width: 0, style: 'none', color: 'transparent' };
+
+/** Document-space box around the painted children of a box-less element. */
+export function unionGeometry(children: RawElementNode[]) {
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  const viewportX = children[0] ? children[0].geometry.x - children[0].geometry.left : 0;
+  const viewportY = children[0] ? children[0].geometry.y - children[0].geometry.top : 0;
+  for (const { geometry: g } of children) {
+    if (!(g.width > 0 || g.height > 0)) continue;
+    left = Math.min(left, g.x);
+    top = Math.min(top, g.y);
+    right = Math.max(right, g.x + g.width);
+    bottom = Math.max(bottom, g.y + g.height);
+  }
+  if (!Number.isFinite(left)) return undefined;
+  const round = (v: number) => Number(v.toFixed(2));
+  return {
+    x: round(left), y: round(top), width: round(right - left), height: round(bottom - top),
+    left: round(left - viewportX), top: round(top - viewportY),
+    right: round(right - viewportX), bottom: round(bottom - viewportY),
+  };
 }
 
 function textScale(style: CSSStyleDeclaration) {
@@ -73,7 +102,38 @@ function getDirectTextNodes(el: Element): Text[] {
 
 // Locate soft wraps without changing the source string or measuring every glyph.
 // One rect per line excludes bidi fragments and more complex shaping cases.
-function measureLines(text: Text, rects: DOMRect[], origin?: number) {
+/**
+ * One run of text that renders as a single string: a Text node, or adjacent
+ * Text nodes split only by comments (React writes `flights<!-- -->.`).
+ */
+interface TextSpan {
+  data: string;
+  length: number;
+  /** Sets a range over [start, end) of the joined string. */
+  select(range: Range, start: number, end: number): void;
+}
+
+function textSpan(nodes: Text[]): TextSpan {
+  const data = nodes.map(n => n.data).join('');
+  const point = (offset: number): [Text, number] => {
+    for (const node of nodes) {
+      if (offset <= node.length) return [node, offset];
+      offset -= node.length;
+    }
+    const last = nodes[nodes.length - 1]!;
+    return [last, last.length];
+  };
+  return {
+    data,
+    length: data.length,
+    select(range, start, end) {
+      range.setStart(...point(start));
+      range.setEnd(...point(end));
+    },
+  };
+}
+
+function measureLines(text: TextSpan, rects: DOMRect[], origin?: number) {
   if (!rects.length || rects.length > 64 || text.length > 8192 ||
       rects.some((r, i) => i && r.top <= rects[i - 1]!.top + 2)) return undefined;
   const range = document.createRange();
@@ -88,8 +148,7 @@ function measureLines(text: Text, rects: DOMRect[], origin?: number) {
     let hi = text.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
-      range.setStart(text, mid);
-      range.setEnd(text, mid + 1);
+      text.select(range, mid, mid + 1);
       if (range.getBoundingClientRect().top < rect.top - 1) lo = mid + 1;
       else hi = mid;
     }
@@ -103,18 +162,18 @@ function measureLines(text: Text, rects: DOMRect[], origin?: number) {
 }
 
 function measureTextNodeMetrics(
-  textNode: Text,
+  textNode: Text | TextSpan,
   parentRect: DOMRect,
   style: CSSStyleDeclaration,
   scale = 1,
 ): { rect: DOMRect; lines?: ReturnType<typeof measureLines>; lineCount?: number; firstLineIndentPx?: number; isMeasuredFromRange: boolean } | null {
   try {
     const range = document.createRange();
+    const span = textNode instanceof Text ? textSpan([textNode]) : textNode;
     // The exported string is trimmed. Exclude separator spaces from the
     // range too, so a preceding bold span retains its gap.
-    const value = textNode.data;
-    range.setStart(textNode, value.length - value.trimStart().length);
-    range.setEnd(textNode, value.trimEnd().length);
+    const value = span.data;
+    span.select(range, value.length - value.trimStart().length, value.trimEnd().length);
     const rect = range.getBoundingClientRect();
     let lineCount: number | undefined;
     let lines: ReturnType<typeof measureLines>;
@@ -132,8 +191,16 @@ function measureTextNodeMetrics(
           }
         }
         lineCount = Math.max(1, lineTops.length);
-        if (lineCount === clientRects.length) {
-          lines = measureLines(textNode, clientRects, style.display === 'inline' ? rect.left : undefined);
+        // Text split over several nodes (`flights<!-- -->.`) gives one rect
+        // per node on a line. Join those into one rect per line.
+        const lineRects = lineTops.map((top) => {
+          const parts = clientRects.filter((r) => Math.abs(r.top - top) < 3);
+          const left = Math.min(...parts.map((r) => r.left));
+          const right = Math.max(...parts.map((r) => r.right));
+          return new DOMRect(left, parts[0]!.top, right - left, parts[0]!.height);
+        });
+        if (lineCount === clientRects.length || !(textNode instanceof Text)) {
+          lines = measureLines(span, lineRects, style.display === 'inline' ? rect.left : undefined);
         }
 
         // CRITICAL FIX (Mixed-inline multi-line text overlap):
@@ -241,7 +308,7 @@ function createPseudoNode(
   options: CaptureOptions,
 ): RawElementNode | null {
   const pStyle = styleCache.getPseudo(el, pseudo === 'before' ? '::before' : '::after');
-  if (!pStyle) return null;
+  if (!pStyle || pStyle.display === 'none') return null;
   const contentText = parsePseudoContent(pStyle.content);
   if (contentText === null) return null;
 
@@ -342,6 +409,7 @@ function createPseudoNode(
     visual: extractVisualStyles(pStyle),
     layout: extractLayoutStyles(pStyle),
     backgroundAssetId,
+    ...(options.includeBackgroundImages ? maskIconOf(pStyle, resolvedW, resolvedH) : {}),
     children: [],
   };
 }
@@ -365,6 +433,15 @@ export async function traverseDomTree(
   const embeds = new Map<HTMLIFrameElement, RawElementNode>();
   const scrollX = window.scrollX;
   const scrollY = window.scrollY;
+  // Every rect is converted to page coordinates with this one scroll offset.
+  // A page script (smooth scrolling, scroll restoration, focus) can move the
+  // window while the walk yields; put it back before measuring anything else.
+  let scrollDrift = 0;
+  const holdScroll = () => {
+    if (Math.abs(window.scrollX - scrollX) < 0.5 && Math.abs(window.scrollY - scrollY) < 0.5) return;
+    scrollDrift += 1;
+    window.scrollTo({ left: scrollX, top: scrollY, behavior: 'instant' });
+  };
   const viewportW = window.innerWidth;
   const viewportH = window.innerHeight;
   const clipToViewport = options.mode === 'visible-viewport';
@@ -379,6 +456,7 @@ export async function traverseDomTree(
 
   const walk = async (el: Element, depth: number, isRoot: boolean, parentScale = 1): Promise<RawElementNode | null> => {
     machine.throwIfCancelled();
+    holdScroll();
 
     if (!isRoot && nodeCounter >= options.maxNodes) {
       if (!truncated) {
@@ -477,6 +555,7 @@ export async function traverseDomTree(
       const pct = 30 + Math.min(35, Math.round((nodeCounter / Math.max(1, options.maxNodes)) * 35));
       machine.transition('TRAVERSING', pct, `Analyzing DOM elements (${nodeCounter})...`);
       await yieldToMainThread();
+      holdScroll();
     }
 
     const id = `n-${nodeCounter}`;
@@ -612,32 +691,41 @@ export async function traverseDomTree(
       if (!childNodesList.some(child => child.nodeType === Node.ELEMENT_NODE)) {
         // Pure leaf element: attach direct text directly (no synthetic wrapper needed)
         if (!directText && directTextNodes.length > 0) {
+          // Adjacent text nodes render as one string, with no gap of their own.
           const combined = directTextNodes
             .map((t) => t.textContent ?? '')
-            .join(' ')
+            .join('')
             .replace(/\s+/g, ' ')
             .trim();
           if (combined) {
             directText = sanitizeText(combined);
             textNodes += 1;
-            // Measure actual browser line count, inline text width, and exact glyph box offset inside element
-            const firstMeasured = measureTextNodeMetrics(directTextNodes[0]!, rect, style, scale);
-            if (directTextNodes.length === 1 && style.display === 'inline' && firstMeasured?.isMeasuredFromRange &&
+            // Measure actual browser line count, inline text width, and exact glyph box offset inside element.
+            // Only comments may sit between the text nodes for them to measure as one run.
+            const contiguous = childNodesList.every(child =>
+              child.nodeType === Node.TEXT_NODE || child.nodeType === Node.COMMENT_NODE);
+            const source = directTextNodes.length === 1 ? directTextNodes[0]!
+              : contiguous ? textSpan(childNodesList.filter((c): c is Text => c.nodeType === Node.TEXT_NODE)) : undefined;
+            const firstMeasured = measureTextNodeMetrics(source ?? directTextNodes[0]!, rect, style, scale);
+            // Offsets below are measured from the box the node ends up with.
+            let box = rect;
+            if (source && style.display === 'inline' && firstMeasured?.isMeasuredFromRange &&
                 !Object.values(geometry.padding).some(Boolean)) {
               Object.assign(geometry, extractGeometry(firstMeasured.rect, style, scrollX, scrollY));
+              box = firstMeasured.rect;
             }
-            if (directTextNodes.length === 1 && firstMeasured?.lineCount !== undefined) {
+            if (source && firstMeasured?.lineCount !== undefined) {
               typography.measuredLineCount = firstMeasured.lineCount;
               typography.measuredLines = firstMeasured.lines;
             }
             if (firstMeasured?.isMeasuredFromRange && firstMeasured.rect.width >= 1) {
               typography.measuredTextWidth = Number(firstMeasured.rect.width.toFixed(2));
-              const offX = firstMeasured.rect.left - rect.left;
-              const offY = firstMeasured.rect.top - rect.top;
-              if (Number.isFinite(offX) && offX >= -2 && offX < rect.width) {
+              const offX = firstMeasured.rect.left - box.left;
+              const offY = firstMeasured.rect.top - box.top;
+              if (Number.isFinite(offX) && offX >= -2 && offX < box.width) {
                 typography.measuredTextOffsetX = Number(Math.max(0, offX).toFixed(2));
               }
-              if (Number.isFinite(offY) && offY >= -2 && offY < rect.height) {
+              if (Number.isFinite(offY) && offY >= -2 && offY < box.height) {
                 typography.measuredTextOffsetY = Number(Math.max(0, offY).toFixed(2));
               }
             }
@@ -749,6 +837,29 @@ export async function traverseDomTree(
     if (!isRoot && clipToViewport && !intersectsViewport(rect, viewportW, viewportH) &&
         !children.some((child) => !child.isPseudo && !child.isTextLeaf)) return null;
 
+    // A display:contents element generates no box. Chrome reports a 0x0 rect
+    // at the viewport origin, and its own overflow, background and borders are
+    // never painted. Give it the union of its children so they keep their
+    // positions, and drop the styles that would clip or paint in Figma.
+    if (!isRoot && style.display === 'contents') {
+      if (!children.length) return null;
+      const box = unionGeometry(children);
+      if (!box) return null;
+      Object.assign(geometry, box, {
+        padding: { top: 0, right: 0, bottom: 0, left: 0 },
+        margin: { top: 0, right: 0, bottom: 0, left: 0 },
+        transform: 'none',
+      });
+      Object.assign(visual, {
+        backgroundColor: 'rgba(0, 0, 0, 0)', backgroundImage: 'none', boxShadow: 'none', outline: 'none',
+        overflowX: 'visible', overflowY: 'visible', filter: 'none', backdropFilter: 'none', clipPath: 'none',
+        borderTop: noBorder, borderRight: noBorder, borderBottom: noBorder, borderLeft: noBorder,
+        borderRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
+      });
+      backgroundAssetId = undefined;
+      backgroundAssetIds = undefined;
+    }
+
     const isInteractiveLabelTarget =
       tag === 'button' ||
       el.getAttribute('role') === 'button' ||
@@ -777,6 +888,7 @@ export async function traverseDomTree(
       media,
       backgroundAssetId,
       ...(backgroundAssetIds ? { backgroundAssetIds } : {}),
+      ...(options.includeBackgroundImages ? maskIconOf(style, rect.width, rect.height) : {}),
       ...(el.shadowRoot ? { isShadowHost: true } : {}),
       children,
     };
@@ -788,6 +900,7 @@ export async function traverseDomTree(
   };
 
   const rootNode = await walk(rootElement, 0, true);
+  if (scrollDrift) console.info(`[Figmafy] Held the scroll position ${scrollDrift} times during capture.`);
   if (!rootNode) {
     throw new Error('Unable to capture the target root element.');
   }

@@ -272,6 +272,8 @@ export interface RawElementNode {
   backgroundAssetId?: string;
   /** Ordered background image asset IDs when multiple CSS background-image layers exist */
   backgroundAssetIds?: string[];
+  /** A colour cut out by a url() CSS mask (icon), baked into an image after traversal. */
+  maskIcon?: { url: string; color: string; size: string; position: string };
   children: RawElementNode[];
 }
 

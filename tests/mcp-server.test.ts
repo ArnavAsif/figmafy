@@ -265,7 +265,7 @@ describe('MCP server end-to-end with simulated extension and plugin', () => {
     const names = tools.map(t => t.name).sort();
     expect(names).toEqual([
       'cancel_capture', 'capture_and_import', 'capture_batch', 'capture_responsive', 'capture_section', 'capture_viewport',
-      'capture_website', 'connect_figma_file', 'create_figma_page', 'get_active_figma_file', 'get_capture_preview',
+      'capture_website', 'connect_figma_file', 'copy_to_figma_clipboard', 'create_figma_page', 'get_active_figma_file', 'get_capture_preview',
       'get_capture_status', 'get_connection_status', 'get_figma_file_link', 'get_import_status', 'get_quality_report',
       'import_to_figma', 'list_figma_pages', 'list_jobs', 'list_tabs', 'open_website', 'pair_components', 'retry_capture',
     ]);
@@ -351,12 +351,18 @@ describe('MCP server end-to-end with simulated extension and plugin', () => {
 
   it('does not retry permission errors and allows targeted retries', async () => {
     const ext = await connectComponent(port, hello('extension', extensionToken, { hostPermission: true }), { origin: EXTENSION_ORIGIN });
-    actAsExtension(ext, { failOn: { 1: { code: 'PERMISSION_REQUIRED', message: 'Allow website access.' } } });
+    const extension = actAsExtension(ext, { failOn: { 1: { code: 'PERMISSION_REQUIRED', message: 'Allow website access.' } } });
     const failed = text(await client.callTool({ name: 'capture_website', arguments: { url: 'https://example.net/', waitSeconds: 10 } }));
     expect(failed.state).toBe('FAILED');
     expect((failed.items as Array<{ captureError: { code: string } }>)[0]!.captureError.code).toBe('PERMISSION_REQUIRED');
     const retried = text(await client.callTool({ name: 'retry_capture', arguments: { jobId: failed.jobId, waitSeconds: 10 } }));
     expect(retried.state).toBe('COMPLETED');
+    // The paste route sends the stored design to the extension's clipboard writer.
+    const copied = text(await client.callTool({ name: 'copy_to_figma_clipboard', arguments: { jobId: failed.jobId } }));
+    expect(copied).toMatchObject({ copied: true, svgsSavedAsImages: 1 });
+    expect(String(copied.nextStep)).toMatch(/Ctrl\+V/);
+    expect(extension.copies).toHaveLength(1);
+    expect(JSON.parse(extension.copies[0]!).root.width).toBe(1440);
     const preview = await client.callTool({ name: 'get_capture_preview', arguments: { jobId: failed.jobId, source: 'browser' } });
     expect((preview.content as Array<{ type: string }>).some(c => c.type === 'image')).toBe(true);
     await ext.close();

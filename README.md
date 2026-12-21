@@ -54,7 +54,7 @@ web2figma/
   - **Capture Quality Report**: Honest fidelity score (0–100, never falsely claiming 100% when mismatches exist), editable vs hybrid-partial node counts, Auto Layout vs coordinate fallback counts, unsupported CSS breakdown, and approximate viewport pixel similarity comparison against the real browser screenshot.
   - **Copy to Figma** and **Download .fig** use the same capture. **Plugin ZIP** packages the design and assets. **JSON exports** contains Download JSON and Copy Design JSON.
 - **Privacy & Minimum Permissions**:
-  - Uses `activeTab`, `scripting`, `storage`, `downloads`, `tabCapture`, and `alarms`. The tab video stream is requested only for the motion and browser reference options. No audio is requested. `alarms` reconnects MCP Automation when it is turned on.
+  - Uses `activeTab`, `scripting`, `storage`, `downloads`, `tabCapture`, and `alarms`. The tab video stream is requested only for the motion and browser reference options. No audio is requested. `alarms` reconnects MCP Automation when it is turned on. `offscreen` and `clipboardWrite` let Claude copy a captured design as Figma paste data, so you can paste it with Ctrl+V or Cmd+V and keep the website's font names.
   - Optional `<all_urls>` host permission can be toggled in Settings solely to embed cross-origin CDN images blocked by page CORS.
   - Blocks Chrome internal pages (`chrome://`, `chrome-extension://`, Chrome Web Store).
 
