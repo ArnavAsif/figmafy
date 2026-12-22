@@ -91,7 +91,41 @@ For every frame:
     any of them; the user needs all cards, only their position gets fixed. Check desktop
     and mobile frames of every page that has one (BrightAnts: Home logo strip, Services
     "A Glimpse of What's Possible" project slider);
-  - anything wider than its frame (content not clipped).
+  - anything wider than its frame (content not clipped): select all frames, turn **Clip content** on.
+- **Compare every section with the live site in the browser, desktop and mobile, section by
+  section.** A quick look at the whole frame is not enough: the user finds the small things.
+  Known capture artifacts and their fixes:
+  - **Odometer / rolling counters** (digit columns, e.g. Docker "30M+", Mews "476%"): the frame
+    stops mid-roll and shows wrong digits or two digits on top of each other. Fix: move each digit
+    strip so the right digit shows (Y = −index × row height), or type the final value into the
+    visible digit text and widen its clipped parents. On mobile, if a static overlay already holds
+    the final number, hide the rolling columns under it.
+  - **Inline bold/span pieces** (e.g. "The **Terminix It Guarantee** means…", "like a real
+    partnership."): they come out as separate text layers that overlap or leave a paragraph
+    indent. Merge them into one text layer (style the bold part), set paragraph indent 0, delete
+    the loose pieces, move any closing quote icon after the text.
+  - **Scroll-driven animations** (cards scaled to 10 %, grey "reveal" text): scale the cards back
+    with the Scale tool (K) to the browser size; set the reveal text to its final colour.
+  - **Content that only renders when on screen** (lazy logo sliders with skeleton boxes, award
+    rows, WebGL/2D canvas illustrations, `<video>` with no poster, Wistia iframes): recapturing
+    does not help. Build the missing piece in the browser and paste it into Figma as SVG:
+    in the site's own tab collect the SVG/image/canvas (canvas.toDataURL, video frame drawn on a
+    canvas, same-origin `<img>` drawn on a canvas), wrap it in one `<svg>` sized like the element
+    (give each source SVG unique class/id prefixes so styles do not clash), copy it with a
+    temporary button that runs `document.execCommand('copy')` on a textarea (the Clipboard API is
+    blocked), then select the target frame in Figma and `ctrl+v`; set X/Y from the element's
+    offset in its section. Remove the temporary button afterwards. For a Wistia video use the
+    oEmbed `thumbnail_url` and capture that image URL with `capture_viewport`, then copy its fill
+    (`ctrl+alt+c` / `ctrl+alt+v`) onto the placeholder and hide the placeholder children.
+  - **Illustration blank on desktop but present on mobile**: copy it from the mobile frame.
+  - **Layer hidden behind another** (e.g. a promo card under the hero image): bring it to front
+    (`ctrl+shift+]`).
+- Keep the Figmafy plugin window open until verification is finished: closing it ends the plugin
+  session and `get_capture_preview source:"figma"` stops working for that job.
+- Figma keyboard care: shortcuts only reach the canvas when Figma has focus (click the right
+  panel first), typing while not in text edit mode triggers tool shortcuts (letters) or opacity
+  (digits), and clicking the right edge of a layer row can toggle its lock/eye. Check with a
+  screenshot after each multi-step edit and undo one step at a time if something vanished.
 - Re-check after every fix. Only then go on.
 
 ### 7. Report and notify
