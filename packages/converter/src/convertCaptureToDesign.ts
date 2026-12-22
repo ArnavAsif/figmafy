@@ -266,7 +266,7 @@ function convertRawNode(
           ? parseTextShadows(raw.typography.textShadow ?? raw.visual.textShadow)
           : []),
       ];
-      return {
+      const richNode: DesignNode = {
         id: raw.id,
         type: 'TEXT',
         name: buildLayerName({ ...raw, text: rich.text }, 'TEXT'),
@@ -311,6 +311,35 @@ function convertRawNode(
             ? { unsupportedCss: styles.unsupportedCss }
             : {}),
         },
+      };
+      if (!rich.atoms.length) return richNode;
+      // Icons inside the sentence (a closing quote mark after the last word)
+      // keep their captured place; the words stay one editable text layer.
+      const atomNodes = rich.atoms
+        .map(atom => convertRawNode(atom, raw.geometry.x, raw.geometry.y, false, options, warnings, false, rawAssets))
+        .filter((n): n is DesignNode => !!n);
+      return {
+        ...richNode,
+        id: raw.id + '-rich',
+        type: 'FRAME',
+        x: relX,
+        y: relY,
+        width,
+        height,
+        fills: [],
+        effects: styles.effects,
+        primaryAxisSizingMode: 'FIXED',
+        counterAxisSizingMode: 'FIXED',
+        typography: undefined,
+        text: undefined,
+        textRuns: undefined,
+        children: [{
+          ...richNode,
+          x: round2(richNode.x - relX),
+          y: round2(richNode.y - relY),
+          effects: textEffects.filter(e => !styles.effects.includes(e)),
+          layoutPositioning: undefined,
+        }, ...atomNodes],
       };
     }
   }

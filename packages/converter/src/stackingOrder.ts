@@ -91,6 +91,22 @@ export function sortByVisualStackingOrder(children: RawElementNode[], display = 
       }
     }
 
+    // display:contents makes no box: its children take part in this
+    // stacking context directly (Terminix's promo card, absolute, inside a
+    // contents wrapper after the hero image). Paint it with its top child.
+    if (node.layout?.display === 'contents' && bucket === 1) {
+      for (const child of sortByVisualStackingOrder(node.children ?? [], display)) {
+        const childPos = isPositioned(child.geometry.position);
+        const childZ = childPos || layeredItems ? parseNumericZIndex(child.geometry.zIndex) : null;
+        if (!childPos && !child.geometry.isStackingContext && childZ === null) continue;
+        const childBucket = childZ !== null && childZ < 0 ? 0 : childZ !== null && childZ > 0 ? 3 : 2;
+        if (childBucket > bucket || (childBucket === bucket && (childZ ?? 0) > zSort)) {
+          bucket = childBucket;
+          zSort = childZ ?? 0;
+        }
+      }
+    }
+
     return { node, domIndex, bucket, zSort, escape };
   });
 

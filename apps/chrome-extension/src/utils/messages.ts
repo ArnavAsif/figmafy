@@ -97,6 +97,8 @@ export type ExtensionMessage =
   /** Background -> offscreen page: copy a design JSON as Figma paste data. */
   | { type: 'OFFSCREEN_COPY_FIGMA'; document: string }
   | { type: 'CAPTURE_ACTIVE_FRAME' }
+  /** Content -> background: bring a covered MCP capture window back to the front. */
+  | { type: 'SHOW_CAPTURE_WINDOW' }
   | { type: 'CAPTURE_READY' }
   | { type: 'PING_CONTENT' }
   | { type: 'GET_ACTIVE_TAB_INFO' }

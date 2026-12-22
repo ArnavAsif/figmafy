@@ -324,7 +324,9 @@ export interface CaptureWarning {
     | 'SIMULATED_VIEWPORT_NOTE'
     | 'VISUAL_MISMATCH'
     /** A visible canvas read back with no pixels (WebGL clears its buffer after drawing). */
-    | 'BLANK_CANVAS';
+    | 'BLANK_CANVAS'
+    /** The capture window was hidden or covered, so the page paused its animations and lazy loading. */
+    | 'PAGE_HIDDEN';
   message: string;
   nodeId?: string;
   detail?: string;

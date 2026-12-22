@@ -238,6 +238,16 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
     return true;
   }
 
+  if (msg.type === 'SHOW_CAPTURE_WINDOW') {
+    // Only the windows that MCP automation opened for a capture, never the
+    // user's own windows.
+    const tab = sender.tab;
+    if (!tab?.id || sender.frameId !== 0 || !isAutomationTab(tab.id)) return false;
+    chrome.windows.update(tab.windowId, { focused: true, state: 'normal' })
+      .then(() => sendResponse({ ok: true }), error => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
+
   if (msg.type === 'GET_ACTIVE_TAB_INFO') {
     getActiveTabInfo()
       .then((info) => sendResponse({ ok: true, info }))

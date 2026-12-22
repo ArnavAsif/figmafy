@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.22
+
+- Lazy and scroll-triggered content is captured complete. Each scroll step waits until the visible part of the page stops changing (sections an observer mounts, counters that count up or roll, entrance transitions, images loading) instead of a fixed 180 ms. Pages that keep their scripts asleep until the visitor moves the mouse or types (WP Rocket, Perfmatters, LiteSpeed) are woken first. Text coloured letter by letter while it scrolls past keeps its final colour. A loaded image still hidden under its skeleton or shimmer box is shown.
+- Cross-origin widgets and WebGL in MCP captures. A capture window that really is the requested width may read its own pixels, so embedded widgets (Trustpilot reviews, video players) and WebGL canvases come out as images instead of empty boxes.
+- A covered capture window is noticed. Chrome pauses animations and lazy loading in a window that another window covers. The capture brings its window to the front and waits for it, and reports `PAGE_HIDDEN` when that fails, so the page can be captured again. On Windows, turning off chrome://flags/#calculate-native-win-occlusion avoids it.
+- Sentences stay one text layer. A sentence in a `div` with a bold phrase, a footnote link that is an `inline-block` tap target, or an icon after its last word (a closing quote mark) is one editable text layer; the icon keeps its own layer at its place.
+- Layers inside a `display: contents` wrapper are stacked where the browser paints them, so a promo card placed after a hero image is no longer hidden under it.
+- Marquees are captured at their first frame, so a looping logo row no longer sits shifted out of its section.
+
 ## 1.8.21
 
 - Carousels, sliders and horizontal scrollers show every card, not only those in their window. When a clipped box holds a row of cards that runs past its edges, it and every ancestor that would cut the row off stop clipping. Copies made for looping (`swiper-slide-duplicate`, `slick-cloned`, repeated cards) are left out, and cards already scrolled past on the left follow the last card. A marquee that only repeats what already shows (a scrolling wordmark or logo strip) keeps its window.

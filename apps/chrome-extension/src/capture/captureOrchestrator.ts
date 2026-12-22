@@ -34,6 +34,7 @@ import { bakeMaskIcons } from './maskIcons.js';
 import { prepareVideoFrames } from './videoFrames.js';
 import { rasterizePixelSvgs } from './svgPixels.js';
 import { settleScrollVars, type ScrollVarPose } from './scrollVars.js';
+import { settleScrollColors, type ScrollColorPose } from './scrollColors.js';
 import {
   captureCurrentPageState,
   getFullPageDimensions,
@@ -42,6 +43,7 @@ import {
   settledScrollPose,
   transformDeviation,
   type ScrollTransform,
+  revealSkeletonImages,
 } from './fullPageCapture.js';
 import type { CaptureStateMachine } from './stateMachine.js';
 
@@ -77,10 +79,12 @@ export async function executeWebsiteCapture(
   let poses: Map<HTMLElement, string> | undefined;
   let scrollPoses: Map<HTMLElement, ScrollTransform> | undefined;
   let scrollVars: Map<HTMLElement, ScrollVarPose> | undefined;
+  let scrollColors: Map<HTMLElement, ScrollColorPose> | undefined;
   let pinnedState: PinnedSnapshot | undefined;
   let canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement> | undefined;
   let restorePoses: (() => void) | undefined;
   let restoreLazyImages: (() => void) | null = null;
+  let restoreSkeletons: (() => void) | undefined;
   let restoreFonts: (() => void) | null = null;
   let restoreWidgets: (() => void) | undefined;
 
@@ -110,7 +114,9 @@ export async function executeWebsiteCapture(
           : [];
 
     const fullPage = options.mode === 'full-page';
-    const canRecord = !viewportOverride?.simulated && options.viewportPreset === 'current' &&
+    // A custom width counts when the window was really sized to it (MCP capture windows).
+    const canRecord = !viewportOverride?.simulated &&
+      (options.viewportPreset === 'current' || viewportOverride?.preset === 'custom') &&
       (fullPage || options.mode === 'visible-viewport');
     if (options.hideWidgets && !multiTargets.length) {
       restoreWidgets = hideCaptureWidgets();
@@ -159,12 +165,14 @@ export async function executeWebsiteCapture(
       if (useStableMode) poses = prep.visibleTransforms;
       scrollPoses = prep.scrollTransforms;
       scrollVars = prep.scrollVars;
+      scrollColors = prep.scrollColors;
       pinnedState = prep.pinned;
     }
 
     if (useStableMode && !restoreAnimations) {
       restoreAnimations = pausePageAnimations();
     }
+    if (options.includeImages) restoreSkeletons = revealSkeletonImages();
 
     if (options.waitForFontsAndImages) {
       machine.transition('PREPARING', 28, 'Waiting for web fonts and images...');
@@ -181,13 +189,15 @@ export async function executeWebsiteCapture(
     const restorePinned = pinnedState ? restorePinnedState(pinnedState) : undefined;
     const restoreScrollPoses = scrollPoses ? settleScrollTransforms(scrollPoses, transformDeviation, settledScrollPose) : undefined;
     const restoreScrollVars = scrollVars ? settleScrollVars(scrollVars) : undefined;
+    const restoreScrollColors = scrollColors ? settleScrollColors(scrollColors) : undefined;
     if (poses) restorePoses = recoverScrollPoses(poses);
-    if (restoreScrollPoses || restorePinned || restoreScrollVars) {
+    if (restoreScrollPoses || restorePinned || restoreScrollVars || restoreScrollColors) {
       const restoreVisible = restorePoses;
       restorePoses = () => {
         restoreVisible?.();
         restoreScrollPoses?.();
         restoreScrollVars?.();
+        restoreScrollColors?.();
         restorePinned?.();
       };
     }
@@ -441,6 +451,7 @@ export async function executeWebsiteCapture(
     restorePoses?.();
     restoreFonts?.();
     if (restoreLazyImages) restoreLazyImages();
+    restoreSkeletons?.();
     if (restoreAnimations) restoreAnimations();
     if (options.mode === 'full-page' && !targetElement && !(targetElements && targetElements.length > 0)) {
       restorePageState(savedState);

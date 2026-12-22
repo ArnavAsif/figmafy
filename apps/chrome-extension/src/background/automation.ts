@@ -201,6 +201,7 @@ async function runInContent(
   automationId: string,
   width: number | undefined,
   signal: AbortSignal,
+  fitted = false,
 ): Promise<Web2FigmaDocument> {
   const onAbort = () => {
     chrome.tabs.sendMessage(tabId, { type: 'CONTENT_CANCEL_CAPTURE' } satisfies ExtensionMessage).catch(() => {});
@@ -212,7 +213,9 @@ async function runInContent(
       chrome.tabs.sendMessage(tabId, {
         type: 'RUN_CAPTURE_IN_CONTENT',
         options,
-        viewportOverride: width ? { preset: 'custom', simulated: true, requestedWidth: width } : undefined,
+        // A window that really is the requested width is a real viewport, so
+        // the capture may read its pixels (cross-origin widgets, WebGL).
+        viewportOverride: width ? { preset: 'custom', simulated: !fitted, requestedWidth: width } : undefined,
         selectors: params.mode === 'selected-section' || params.mode === 'multi-section' ? params.selectors : undefined,
         automationId,
       } satisfies ExtensionMessage),
@@ -312,7 +315,8 @@ export async function automationCapture(
     if (params.settleMs) await sleep(Math.min(30_000, params.settleMs), ctx.signal);
     const thumbnail = thumbnailWindow !== undefined ? await captureThumbnailSafe(thumbnailWindow) : undefined;
     ctx.onProgress({ stage: 'CAPTURING', percent: 10, message: 'Capturing layers...' });
-    const document = await runInContent(tabId, captureOptions(params, width), params, ctx.automationId, width, ctx.signal);
+    const fitted = !!width && !!viewport && Math.abs(viewport.width - width) <= 1;
+    const document = await runInContent(tabId, captureOptions(params, width), params, ctx.automationId, width, ctx.signal, fitted);
     if (thumbnail) document.metadata.thumbnailDataUrl = thumbnail;
     const tab = await chrome.tabs.get(tabId);
     return {

@@ -76,6 +76,11 @@ the built-in browser (`mcp__Claude_Browser__*`) for reading the site, `PushNotif
 ### 6. Verify (mandatory, before telling the user anything is done)
 For every frame:
 - `get_quality_report`: every item captured and imported, no failed layers, no missing assets.
+- A `PAGE_HIDDEN` warning means the capture window was covered by another window and Chrome paused
+  the page: lazy sections, widgets and scroll effects are incomplete. Do not fix that by hand:
+  capture that page again while nothing covers the Chrome capture window (minimise Claude/Figma
+  or move them aside, or ask the user to). If it keeps happening on Windows, ask the user to set
+  `chrome://flags/#calculate-native-win-occlusion` to Disabled and relaunch Chrome.
 - Compare desktop vs mobile of the same page: element and text counts should be similar. A desktop
   frame with far fewer text elements than its mobile frame is missing sections → recapture that
   page with a longer `settleSeconds` (10–12) and re-import.

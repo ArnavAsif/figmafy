@@ -1,6 +1,6 @@
 {
   "name": "web2figma",
-  "version": "1.8.21",
+  "version": "1.8.22",
   "private": true,
   "description": "Web2Figma — Capture websites from Chrome and convert them into editable Figma designs locally.",
   "workspaces": [

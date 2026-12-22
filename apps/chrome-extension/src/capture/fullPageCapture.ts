@@ -4,6 +4,7 @@ import { EXTENSION_IGNORE_ATTR } from './visibility.js';
 import { captureVisibleSurfaces } from './captureEmbeds.js';
 import { entersFromBelow, snapshotPinnedState, type PinnedSnapshot } from './captureState.js';
 import { recordScrollVars, type ScrollVarPose } from './scrollVars.js';
+import { recordScrollColors, type ScrollColorPose } from './scrollColors.js';
 
 
 export interface SavedPageState {
@@ -19,6 +20,7 @@ export interface FullPagePrepResult {
   visibleTransforms: Map<HTMLElement, string>;
   scrollTransforms: Map<HTMLElement, ScrollTransform>;
   scrollVars: Map<HTMLElement, ScrollVarPose>;
+  scrollColors: Map<HTMLElement, ScrollColorPose>;
   pinned?: PinnedSnapshot;
   canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement>;
   restoreLazyImages: () => void;
@@ -53,6 +55,173 @@ function scrollInstant(x: number, y: number): void {
   } catch {
     // Ignore in restricted environments
   }
+}
+
+/**
+ * Waits after a scroll step until the visible part of the page stops
+ * changing: content that observers mount when it enters the screen (lazy logo
+ * rows, award badges), counters that count up or roll their digits, and
+ * entrance transitions. A fixed short delay captured them half done. Returns
+ * early once nothing has changed for a quiet spell; `maxMs` bounds pages that
+ * never stop (tickers, video).
+ */
+async function settleStep(signal: AbortSignal, maxMs: number): Promise<void> {
+  if (maxMs <= 0 || typeof MutationObserver === 'undefined') return;
+  const viewportH = window.innerHeight || 800;
+  const onScreen = (el: Element | null | undefined): boolean => {
+    if (!el || !(el as Element).getBoundingClientRect) return false;
+    const r = (el as Element).getBoundingClientRect();
+    return r.bottom > 0 && r.top < viewportH && r.width > 0 && r.height > 0;
+  };
+  let lastChange = Date.now();
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      const target = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
+      if (target?.closest?.(`[${EXTENSION_IGNORE_ATTR}]`)) continue;
+      if (onScreen(target)) {
+        lastChange = Date.now();
+        return;
+      }
+    }
+  });
+  observer.observe(document.documentElement, {
+    subtree: true, childList: true, characterData: true,
+    attributes: true, attributeFilter: ['class', 'src', 'srcset', 'hidden', 'aria-hidden'],
+  });
+  const quietMs = Math.min(300, Math.max(60, maxMs / 4));
+  const start = Date.now();
+  try {
+    while (Date.now() - start < maxMs) {
+      await sleep(Math.min(80, quietMs), signal);
+      if (Date.now() - lastChange < quietMs) continue;
+      const busy = (document.getAnimations?.() ?? []).some(anim => {
+        if (anim.playState !== 'running') return false;
+        const timing = anim.effect?.getComputedTiming?.();
+        if (!timing || timing.iterations === Infinity || timing.activeDuration === Infinity) return false;
+        return onScreen((anim.effect as KeyframeEffect | null)?.target);
+      });
+      if (busy) continue;
+      const loading = Array.from(document.images).some(img =>
+        !img.complete && (img.currentSrc || img.getAttribute('src')) && onScreen(img));
+      if (loading) continue;
+      break;
+    }
+  } finally {
+    observer.disconnect();
+  }
+}
+
+// Script deferrers keep a page's own scripts asleep until the visitor moves
+// the mouse, touches or types (WP Rocket, Perfmatters, LiteSpeed, Flying
+// Scripts). Nobody touches the capture tab, so sliders stay as skeleton boxes
+// (LED Lighting Supply's customer logos). Send the events they wait for.
+const DELAYED_SCRIPT_SELECTOR = [
+  'script[type="rocketlazyloadscript"]', 'script[data-rocket-src]', 'script[type="pmdelayedscript"]',
+  'script[type="litespeed/javascript"]', 'script[type="delay"]', 'script[data-delay-src]',
+  'script[type="text/rocketscript"]',
+].join(',');
+
+async function wakeDelayedScripts(signal: AbortSignal, maxMs: number): Promise<void> {
+  const before = document.querySelectorAll(DELAYED_SCRIPT_SELECTOR).length;
+  const x = Math.round((window.innerWidth || 800) / 2);
+  const y = Math.round((window.innerHeight || 600) / 2);
+  const events: Array<[EventTarget, Event]> = [];
+  for (const target of [window, document] as EventTarget[]) {
+    events.push(
+      [target, new MouseEvent('mousemove', { bubbles: true, clientX: x, clientY: y })],
+      [target, new MouseEvent('mouseover', { bubbles: true, clientX: x, clientY: y })],
+      [target, new Event('touchstart', { bubbles: true })],
+      [target, new Event('touchmove', { bubbles: true })],
+      [target, new KeyboardEvent('keydown', { bubbles: true, key: 'Shift' })],
+      [target, new WheelEvent('wheel', { bubbles: true, deltaY: 1 })],
+    );
+  }
+  for (const [target, event] of events) {
+    try {
+      target.dispatchEvent(event);
+    } catch {
+      // Best-effort
+    }
+  }
+  if (!before || maxMs <= 0) return;
+  // Wait until the deferred scripts have been swapped for real ones and run.
+  const start = Date.now();
+  while (Date.now() - start < maxMs && document.querySelectorAll(DELAYED_SCRIPT_SELECTOR).length) {
+    await sleep(100, signal);
+  }
+  await settleStep(signal, Math.min(1500, maxMs));
+}
+
+/**
+ * A covered capture window is hidden to the page: Chrome stops animation
+ * frames and observers there, so the sweep would record half-loaded sections.
+ * Ask the background to bring an MCP capture window to the front and wait
+ * until the page is visible again. Returns false when it stays hidden.
+ */
+export async function ensureVisible(signal: AbortSignal, maxMs = 5000): Promise<boolean> {
+  if (document.visibilityState !== 'hidden') return true;
+  try {
+    if (typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+      await chrome.runtime.sendMessage({ type: 'SHOW_CAPTURE_WINDOW' });
+    }
+  } catch {
+    // Not an automation window, or the background is unavailable.
+  }
+  const start = Date.now();
+  while (document.visibilityState === 'hidden' && Date.now() - start < maxMs) {
+    await sleep(100, signal);
+  }
+  if (document.visibilityState === 'hidden') return false;
+  // Give paused observers and animation frames a moment to catch up.
+  await sleep(250, signal);
+  return true;
+}
+
+/**
+ * A loaded image still hidden under its skeleton placeholder. Pages fade the
+ * image in when its load event arrives; a script that starts after the image
+ * already loaded never hears it, and the slide keeps its grey shimmer box
+ * (LED Lighting Supply's customer logos). Show such images and hide the box.
+ */
+export function revealSkeletonImages(): () => void {
+  const restores: Array<() => void> = [];
+  const set = (el: HTMLElement, prop: string, value: string) => {
+    const old = el.style.getPropertyValue(prop);
+    const priority = el.style.getPropertyPriority(prop);
+    el.style.setProperty(prop, value, 'important');
+    restores.push(() => el.style.setProperty(prop, old, priority));
+  };
+  try {
+    const skeletons = Array.from(document.querySelectorAll<HTMLElement>('[class*="skel" i], [class*="shimmer" i]'))
+      .filter(el => /(^|[\s_-])(skel|skeleton|shimmer)([\s_-]|$)/i.test(el.className.toString()) ||
+        /(skel|skeleton|shimmer)$/i.test(el.className.toString().split(/\s+/)[0] ?? ''));
+    for (const skeleton of skeletons.slice(0, 400)) {
+      const box = skeleton.parentElement;
+      if (!box) continue;
+      const images = Array.from(box.querySelectorAll('img')).filter(img => {
+        if (!img.complete || skeleton.contains(img)) return false;
+        const loaded = img.naturalWidth > 0 || /\.svg(\?|#|$)/i.test(img.currentSrc || img.src);
+        return loaded && parseFloat(getComputedStyle(img).opacity) < 0.1;
+      });
+      if (!images.length) continue;
+      for (const img of images) {
+        set(img, 'transition', 'none');
+        set(img, 'opacity', '1');
+      }
+      set(skeleton, 'display', 'none');
+    }
+  } catch {
+    // Best-effort
+  }
+  return () => {
+    for (const restore of restores.reverse()) {
+      try {
+        restore();
+      } catch {
+        // Best-effort cleanup
+      }
+    }
+  };
 }
 
 // Scripted parallax can keep easing back for many frames after scrollY
@@ -378,6 +547,8 @@ export async function prepareFullPageForCapture(
   const visibleTransforms = new Map<HTMLElement, string>();
   const scrollTransforms = new Map<HTMLElement, ScrollTransform>();
   const scrollVars = new Map<HTMLElement, ScrollVarPose>();
+  const scrollColors = new Map<HTMLElement, ScrollColorPose>();
+  let stopWatchingVisibility: (() => void) | undefined;
 
   try {
     document.documentElement.style.scrollBehavior = 'auto';
@@ -386,11 +557,35 @@ export async function prepareFullPageForCapture(
     const stepPx = Math.max(360, Math.round(viewportH * 0.85));
     const initialDims = getFullPageDimensions();
 
+    // Chrome pauses animation frames and slows timers in a hidden or covered
+    // window: scroll effects and lazy sections then stop half way.
+    let hiddenSeen = false;
+    const onVisibility = () => {
+      if (document.visibilityState !== 'hidden') return;
+      // Brought back to the front within a moment: the sweep waits for it.
+      setTimeout(() => { hiddenSeen ||= document.visibilityState === 'hidden'; }, 5500);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    stopWatchingVisibility = () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      if (hiddenSeen) {
+        warnings.push({
+          code: 'PAGE_HIDDEN',
+          message: 'The capture window was hidden or covered by another window during the capture, so animations and lazy content may be incomplete. Keep it visible and capture again.',
+        });
+      }
+    };
+
+    if (!(await ensureVisible(machine.signal))) hiddenSeen = true;
+    scrollInstant(0, 0);
+    await wakeDelayedScripts(machine.signal, Math.min(4000, options.scrollStepDelayMs * 20));
+
     // Record initially visible hero elements at y = 0
     scrollInstant(0, 0);
     recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
     recordScrollTransforms(scrollTransforms, viewportH, false);
     recordScrollVars(scrollVars, viewportH);
+    recordScrollColors(scrollColors, viewportH);
     const pinned = snapshotPinnedState();
 
     // Only scroll if the page actually extends below the viewport
@@ -413,9 +608,12 @@ export async function prepareFullPageForCapture(
         );
 
         await sleep(options.scrollStepDelayMs, machine.signal);
+        if (document.visibilityState === 'hidden' && !(await ensureVisible(machine.signal))) hiddenSeen = true;
+        await settleStep(machine.signal, Math.min(1500, options.scrollStepDelayMs * 8));
         recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
         recordScrollTransforms(scrollTransforms, viewportH, true);
         recordScrollVars(scrollVars, viewportH);
+        recordScrollColors(scrollColors, viewportH);
 
         // Update height, but cap runaway infinite-scroll growth at 3x initial height or 45,000px
         const updated = getFullPageDimensions();
@@ -458,6 +656,7 @@ export async function prepareFullPageForCapture(
       }
     }
 
+    if (!(await ensureVisible(machine.signal))) hiddenSeen = true;
     const canvasFrames = options.includeImages && options.animationMode === 'stable' && initialDims.height > viewportH + 40
       ? await collectCanvasFrames(machine, canSampleTab) : new Map<HTMLCanvasElement, HTMLCanvasElement>();
 
@@ -486,6 +685,7 @@ export async function prepareFullPageForCapture(
       visibleTransforms,
       scrollTransforms,
       scrollVars,
+      scrollColors,
       pinned,
       canvasFrames,
       restoreLazyImages,
@@ -494,6 +694,7 @@ export async function prepareFullPageForCapture(
     restoreLazyImages();
     throw err;
   } finally {
+    stopWatchingVisibility?.();
     removeScrollOverride();
   }
 }

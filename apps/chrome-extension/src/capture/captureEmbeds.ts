@@ -1,3 +1,4 @@
+import { ensureVisible } from './fullPageCapture.js';
 import { parseDataUri, type AssetRegistry } from '@web2figma/asset-manager';
 import type { RawElementNode } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
@@ -122,6 +123,8 @@ export async function captureEmbeds(embeds: Map<HTMLIFrameElement | SVGSVGElemen
   if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return 0;
   const { scrollX, scrollY } = window;
   let captured = 0;
+  // A covered window gives no pixels to read.
+  if (document.visibilityState === 'hidden') await ensureVisible(machine.signal).catch(() => false);
   try {
     for (const [frame, node] of [...embeds].slice(0, 6)) {
       machine.throwIfCancelled();

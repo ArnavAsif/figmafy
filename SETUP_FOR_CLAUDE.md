@@ -90,6 +90,12 @@ Tell the user:
 5. Open Figmafy → **Settings** → **MCP Automation**: turn it on, click **Allow website access**,
    and turn on **Allow batch capture**.
 
+6. On Windows: open `chrome://flags/#calculate-native-win-occlusion`, set
+   **Calculate window occlusion on Windows** to **Disabled**, and click **Relaunch**.
+   Otherwise Chrome pauses animations and lazy loading in the capture window whenever another
+   window (Claude, Figma) covers it, and captures come out with empty sections, skeleton boxes and
+   grey text (the quality report then shows `PAGE_HIDDEN`).
+
 (Claude cannot open `chrome://` pages or click extension settings.)
 
 ## 6. Figma plugin (User, or Claude with computer use)

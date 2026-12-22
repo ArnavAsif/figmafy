@@ -290,6 +290,19 @@ export function lockScrollRevealedElements(
   };
 }
 
+/** True for a looping animation that only slides its element (marquees, tickers). */
+function slidesByTranslate(anim: Animation): boolean {
+  try {
+    const frames = (anim.effect as KeyframeEffect | null)?.getKeyframes?.() ?? [];
+    const moves = frames.some(f => /translate/i.test(String(f.transform ?? f.translate ?? '')));
+    const other = frames.some(f => Object.keys(f).some(k =>
+      !['offset', 'computedOffset', 'easing', 'composite', 'transform', 'translate'].includes(k)));
+    return moves && !other;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Temporarily stabilizes heavy CSS, Web Animations API (WAAPI), GSAP, Framer Motion, and scroll-reveal animations:
  *   1. Fast-forwards finite entrance animations (`iterations !== Infinity`) to their settled final visible frame.
@@ -322,6 +335,11 @@ export function pausePageAnimations(
           if (!isInfinite && anim.playState === 'running') {
             // Fast-forward finite entrance animations (fade-in / slide-up / scale-in) to their final visible frame!
             anim.finish();
+          } else if (isInfinite && slidesByTranslate(anim)) {
+            // A marquee frozen mid-loop shows its row shifted out of its
+            // section. Its first frame is where the page lays it out.
+            anim.currentTime = 0;
+            anim.pause();
           } else {
             anim.pause();
           }
