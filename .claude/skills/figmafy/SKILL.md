@@ -28,6 +28,8 @@ the built-in browser (`mcp__Claude_Browser__*`) for reading the site, `PushNotif
 ## Steps
 
 ### 1. Preflight
+- If the `mcp__figmafy__*` tools do not exist in this session, Figmafy is not set up on this PC:
+  follow `SETUP_FOR_CLAUDE.md` in the web2figma repo first.
 - `get_connection_status`. The Chrome extension must be connected (it cannot be started from here;
   if not connected, tell the user to open Chrome with Figmafy on, or use `pair_components`).
 - The Figma plugin often closes between jobs: check the connection again before every import.

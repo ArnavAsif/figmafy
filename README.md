@@ -4,7 +4,7 @@
 
 All processing runs **100% locally** inside Chrome and Figma. No backend server, no paid API, no analytics, and no Chrome Web Store developer account are required.
 
-**Claude automation (optional):** the Figmafy MCP server lets Claude open websites, capture them at several widths and import them into an open Figma file. It runs on your computer and connects to the extension and plugin over `localhost` only. See [apps/mcp-server/README.md](apps/mcp-server/README.md).
+**Claude automation (optional):** the Figmafy MCP server lets Claude open websites, capture them at several widths and import them into an open Figma file. It runs on your computer and connects to the extension and plugin over `localhost` only. See [apps/mcp-server/README.md](apps/mcp-server/README.md). To set it all up on a new PC, give Claude [SETUP_FOR_CLAUDE.md](SETUP_FOR_CLAUDE.md).
 
 For **Full Page Capture** at the current tab size, keep the tab active until capture finishes. With images enabled, Figmafy can briefly scroll to embedded players and widgets and save visible iframe crops as still images. It uses the active tab screenshot permission and keeps the surrounding page editable. Covered or oversized frames may be skipped. Close any unwanted dialogs before capture so they aren't included in the design.
 
