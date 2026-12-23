@@ -453,6 +453,30 @@ function textEdge(el: Element, side: 'before' | 'after'): DOMRect | undefined {
   return rect && rect.height > 0 ? rect : undefined;
 }
 
+/**
+ * A block pseudo-element beside text (the rule under a heading, the bar over a
+ * paragraph) is the first or last box of its element, moved by its margins.
+ * shortcut: an ::after in an element taller than its content is placed at the
+ * bottom; measure the content's end if a site needs it.
+ */
+export function blockPseudoOrigin(el: Element, pseudo: 'before' | 'after', rect: DOMRect,
+  parent: CSSStyleDeclaration, style: CSSStyleDeclaration, height: number): { left: number; top: number } {
+  const inset = (side: 'Top' | 'Bottom') => px(parent[`padding${side}`]) + px(parent[`border${side}Width`]);
+  // Without padding, a border or a formatting context of its own, the element's
+  // edge margin collapses out of it and does not move the pseudo-element inside.
+  const contained = /flow-root|inline-block|table/.test(parent.display) || !/^(visible|)$/.test(parent.overflowY || '') ||
+    /absolute|fixed/.test(parent.position) || (parent.float || 'none') !== 'none' ||
+    (el.parentElement ? /flex|grid/.test(getComputedStyle(el.parentElement).display) : false);
+  const margin = (side: 'Top' | 'Bottom') => inset(side) > 0 || contained ? px(style[`margin${side}`]) : 0;
+  const relative = style.position === 'relative';
+  return {
+    left: rect.left + px(parent.paddingLeft) + px(parent.borderLeftWidth) + px(style.marginLeft) +
+      (relative ? px(style.left) : 0),
+    top: (pseudo === 'before' ? rect.top + inset('Top') + margin('Top')
+      : rect.bottom - inset('Bottom') - margin('Bottom') - height) + (relative ? px(style.top) : 0),
+  };
+}
+
 function createPseudoNode(
   el: Element,
   pseudo: 'before' | 'after',
@@ -546,6 +570,9 @@ function createPseudoNode(
     } else {
       topCoord = parentRect.top + (parentRect.height - resolvedH) / 2;
     }
+  } else if (/^(block|flow-root|table|list-item|flex|grid)$/.test(pStyle.display) && (pStyle.float || 'none') === 'none' &&
+      !/flex|grid|contents/.test(parentStyle.display) && el.textContent?.trim()) {
+    ({ left: leftCoord, top: topCoord } = blockPseudoOrigin(el, pseudo, parentRect, parentStyle, pStyle, resolvedH));
   } else {
     // In-flow pseudo-element (e.g. ::after arrow icon inside flex button, or centered ::before dashed connector line)
     const padL = px(parentStyle.paddingLeft) + px(parentStyle.borderLeftWidth);

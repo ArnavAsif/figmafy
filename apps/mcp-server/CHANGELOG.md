@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.8.23
+
+- Background images keep their CSS size, position and tile size instead of stretching over the whole box.
+- Gradients keep hard edges, px and calc() stops, stops outside the box, and fades to transparent.
+- An opened slider still crops tall photos to the slide, so they no longer cover the section above.
+- Rating stars, ticks and arrows missing from a web font stay visible after a paste.
+- Bars and rules drawn with `::before`/`::after` sit where the page shows them, above or below the text instead of over it.
+- Text with its own padding inside a flex row or column keeps that padding.
+- Text coloured letter by letter while scrolling is fully dark, and a sentence ending in an icon keeps its position and line breaks.
+
 ## 1.8.22
 
 - Lazy and scroll-triggered content is captured complete. Each scroll step waits until the visible part of the page stops changing (sections an observer mounts, counters that count up or roll, entrance transitions, images loading) instead of a fixed 180 ms. Pages that keep their scripts asleep until the visitor moves the mouse or types (WP Rocket, Perfmatters, LiteSpeed) are woken first. Text coloured letter by letter while it scrolls past keeps its final colour. A loaded image still hidden under its skeleton or shimmer box is shown.

@@ -43,7 +43,7 @@ function textLeafBounds(raw: RawElementNode): { top: number; bottom: number } | 
   let top = Infinity;
   let bottom = -Infinity;
   const visit = (node: RawElementNode) => {
-    if (node.isTextLeaf && node.text?.trim() && node.geometry.height > 0) {
+    if (node.text?.trim() && node.geometry.height > 0) {
       top = Math.min(top, node.geometry.y);
       bottom = Math.max(bottom, node.geometry.y + node.geometry.height);
     }
@@ -162,6 +162,16 @@ function resolveCustomUnderlineSpec(
   return { color: decColor, thickness, offsetY, barWidth, barX };
 }
 
+/** True when a text layer filling its padded box would start away from where the browser paints it. */
+function paddingShiftsText(raw: RawElementNode, text: DesignNode): boolean {
+  if (text.type !== 'TEXT' || raw.tag === '#text' || text.rotation || !text.typography) return false;
+  const { left, right, top, bottom } = raw.geometry.padding;
+  const align = text.typography.textAlignHorizontal;
+  const shiftX = align === 'CENTER' ? Math.abs(left - right) / 2 : align === 'RIGHT' ? right : left;
+  const shiftY = text.typography.textAlignVertical === 'CENTER' ? Math.abs(top - bottom) / 2 : top;
+  return shiftX > 1 || shiftY > 1;
+}
+
 function convertRawNode(
   raw: RawElementNode,
   parentAbsX: number,
@@ -179,14 +189,14 @@ function convertRawNode(
     return null;
   }
 
-  const styles = mapVisualStyles(raw, options, warnings);
+  const styles = mapVisualStyles(raw, options, warnings, rawAssets);
   const backgroundId = raw.backgroundAssetId;
   const markup = backgroundId && rawAssets[backgroundId]?.svgMarkup;
   const icon = options.includeSvgs && options.includeBackgroundImages && !raw.media && backgroundId && markup
     && !(raw.isPseudo && parentHasAutoLayout && styles.fills.length === 1)
     && styles.fills.filter(f => f.type !== 'SOLID').length === 1
     ? svgBackground(raw, markup, backgroundId) : null;
-  const strips = styles.backgroundStrips?.map((strip, i) => backgroundStripNode(raw, strip, i)) ?? [];
+  const strips = styles.backgroundStrips?.map((strip, i) => backgroundStripNode(raw, strip, i, styles.cornerRadius)) ?? [];
   const nodeType = isRoot || icon || strips.length ? 'FRAME' : classifyNodeType(raw, styles);
   const name = isRoot
     ? raw.elementId || 'Captured Page'
@@ -241,10 +251,11 @@ function convertRawNode(
   if (!isRoot && nodeType === 'FRAME' && !hasVisualContainerBox(styles)) {
     const rich = tryConsolidateRichText(raw, options);
     if (rich) {
-      const padL = !parentHasAutoLayout ? Math.max(0, raw.geometry.padding.left || 0) : 0;
-      const padR = !parentHasAutoLayout ? Math.max(0, raw.geometry.padding.right || 0) : 0;
-      const padT = !parentHasAutoLayout ? Math.max(0, raw.geometry.padding.top || 0) : 0;
-      const padB = !parentHasAutoLayout ? Math.max(0, raw.geometry.padding.bottom || 0) : 0;
+      const wholeSlot = parentHasAutoLayout && !rich.atoms.length;
+      const padL = !wholeSlot ? Math.max(0, raw.geometry.padding.left || 0) : 0;
+      const padR = !wholeSlot ? Math.max(0, raw.geometry.padding.right || 0) : 0;
+      const padT = !wholeSlot ? Math.max(0, raw.geometry.padding.top || 0) : 0;
+      const padB = !wholeSlot ? Math.max(0, raw.geometry.padding.bottom || 0) : 0;
       const contentW = Math.max(1, round2(width - padL - padR));
       let contentH = Math.max(1, round2(height - padT - padB));
       // A paragraph beside a float keeps its block box from the top of the
@@ -993,7 +1004,16 @@ function convertRawNode(
       false,
       rawAssets,
     );
-    if (converted) convertedChildren.push(converted);
+    if (converted && childAutoLayout && paddingShiftsText(child, converted)) {
+      // Auto Layout sizes by the whole padded box, but a Figma text layer has
+      // no padding, so the text sits at its place inside a frame of that size.
+      const text = convertRawNode(child, child.geometry.x, child.geometry.y, false, options, warnings, false, rawAssets)!;
+      convertedChildren.push({
+        ...converted, id: `${child.id}-slot`, type: 'FRAME', fills: [], effects: [], opacity: 1, blendMode: undefined,
+        primaryAxisSizingMode: 'FIXED', counterAxisSizingMode: 'FIXED',
+        typography: undefined, text: undefined, textRuns: undefined, children: [text],
+      });
+    } else if (converted) convertedChildren.push(converted);
   }
 
   const tagLower = raw.tag.toLowerCase();

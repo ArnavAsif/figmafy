@@ -1,3 +1,4 @@
+import { cssLength } from './backgroundLayers.js';
 import type { GradientPaint, GradientStop, RGBA } from '@web2figma/shared-schema';
 
 const NAMED_COLORS: Record<string, string> = {
@@ -485,7 +486,37 @@ function cssAngleToFigmaMatrix(angleDeg: number): [[number, number, number], [nu
   ];
 }
 
-function parseColorStops(tokens: string[]): GradientStop[] {
+/**
+ * Clips the stops to the 0..1 range Figma accepts, keeping the colour CSS
+ * shows at each edge, and gives fully transparent stops their neighbour's
+ * colour: CSS fades premultiplied, Figma would fade through black.
+ */
+function fitStops(stops: GradientStop[]): GradientStop[] {
+  const at = (p: number): RGBA => {
+    const next = stops.findIndex(s => s.position > p);
+    if (next === 0) return stops[0]!.color;
+    if (next < 0) return stops[stops.length - 1]!.color;
+    const a = stops[next - 1]!, b = stops[next]!;
+    const t = (p - a.position) / (b.position - a.position);
+    const mix = (x: number, y: number) => x + (y - x) * t;
+    return { r: mix(a.color.r, b.color.r), g: mix(a.color.g, b.color.g), b: mix(a.color.b, b.color.b), a: mix(a.color.a, b.color.a) };
+  };
+  const opaque = stops.flatMap((stop, i) => {
+    if (stop.color.a > 0) return [stop];
+    const sides = [stops[i - 1], stops[i + 1]].filter(s => s && s.color.a > 0);
+    return sides.length ? sides.map(s => ({ position: stop.position, color: { ...s!.color, a: 0 } })) : [stop];
+  });
+  stops = opaque;
+  if (stops.every(s => s.position >= 0 && s.position <= 1)) return stops;
+  return [
+    ...(stops[0]!.position < 0 ? [{ position: 0, color: at(0) }] : []),
+    ...stops.filter(s => s.position >= 0 && s.position <= 1),
+    ...(stops[stops.length - 1]!.position > 1 ? [{ position: 1, color: at(1) }] : []),
+  ];
+}
+
+/** `length` is the gradient line in px; without it px stops are spread evenly. */
+function parseColorStops(tokens: string[], length?: number): GradientStop[] {
   const rawStops: Array<{ color: RGBA; position?: number }> = [];
 
   for (const token of tokens) {
@@ -497,7 +528,7 @@ function parseColorStops(tokens: string[]): GradientStop[] {
     if (pctMatch) {
       const color = parseCssColor(pctMatch[1]);
       if (color) {
-        rawStops.push({ color, position: clamp01(parseFloat(pctMatch[2]!) / 100) });
+        rawStops.push({ color, position: parseFloat(pctMatch[2]!) / 100 });
         continue;
       }
     }
@@ -513,12 +544,12 @@ function parseColorStops(tokens: string[]): GradientStop[] {
       }
     }
 
-    // Try extracting trailing px (approximate as undefined to evenly distribute)
-    const pxMatch = /^(.*?)\s+(-?[\d.]+px)\s*$/.exec(trimmed);
+    const pxMatch = /^(.*?)\s+(-?[\d.]+px|calc\(.+\))\s*$/.exec(trimmed);
     if (pxMatch) {
       const color = parseCssColor(pxMatch[1]);
       if (color) {
-        rawStops.push({ color });
+        const px = cssLength(pxMatch[2]!, length ?? 0);
+        rawStops.push({ color, position: length && px !== undefined ? px / length : px === 0 ? 0 : undefined });
         continue;
       }
     }
@@ -540,6 +571,8 @@ function parseColorStops(tokens: string[]): GradientStop[] {
   let lastDefinedIdx = 0;
   for (let i = 1; i < rawStops.length; i++) {
     if (rawStops[i]!.position !== undefined) {
+      // CSS never lets a stop sit before an earlier one: `white 30%, green 0px` is a hard edge at 30%.
+      rawStops[i]!.position = Math.max(rawStops[i]!.position!, rawStops[lastDefinedIdx]!.position!);
       const gapCount = i - lastDefinedIdx;
       if (gapCount > 1) {
         const startPos = rawStops[lastDefinedIdx]!.position!;
@@ -553,10 +586,7 @@ function parseColorStops(tokens: string[]): GradientStop[] {
     }
   }
 
-  return rawStops.map((s) => ({
-    position: clamp01(s.position ?? 0),
-    color: s.color,
-  }));
+  return fitStops(rawStops.map((s) => ({ position: s.position ?? 0, color: s.color })));
 }
 
 /**
@@ -662,7 +692,7 @@ export function parseRepeatingGradientDashedBorder(
 /**
  * Parses a single CSS gradient token (`linear-gradient(...)` or `radial-gradient(...)`).
  */
-export function parseSingleCssGradient(layer: string): GradientPaint | null {
+export function parseSingleCssGradient(layer: string, box?: { width: number; height: number }): GradientPaint | null {
   const trimmed = layer.trim();
   const linearMatch = /^(repeating-)?linear-gradient\(([\s\S]+)\)$/i.exec(trimmed);
   if (linearMatch && linearMatch[2]) {
@@ -691,7 +721,9 @@ export function parseSingleCssGradient(layer: string): GradientPaint | null {
       stopStartIdx = 1;
     }
 
-    const stops = parseColorStops(args.slice(stopStartIdx));
+    const rad = (angleDeg * Math.PI) / 180;
+    const length = box && Math.abs(box.width * Math.sin(rad)) + Math.abs(box.height * Math.cos(rad));
+    const stops = parseColorStops(args.slice(stopStartIdx), length);
     if (stops.length >= 2) {
       return {
         type: 'GRADIENT_LINEAR',
@@ -775,6 +807,8 @@ export function parseCssGradient(backgroundImage: string | undefined): GradientP
  */
 export function parseCssBackgroundLayers(
   backgroundImage: string | undefined,
+  /** Size of the area a layer's gradient spans, for stops given in px. */
+  boxOf?: (layerIndex: number) => { width: number; height: number } | undefined,
 ): Array<{ kind: 'gradient'; paint: GradientPaint; layerIndex: number } | { kind: 'url'; url: string; urlIndex: number; layerIndex: number }> {
   if (!backgroundImage || backgroundImage === 'none') return [];
 
@@ -789,7 +823,7 @@ export function parseCssBackgroundLayers(
     const trimmed = layer.trim();
     if (!trimmed || trimmed === 'none') continue;
 
-    const grad = parseSingleCssGradient(trimmed);
+    const grad = parseSingleCssGradient(trimmed, boxOf?.(layerIndex));
     if (grad) {
       parsedTopToBottom.push({ kind: 'gradient', paint: grad, layerIndex });
       continue;

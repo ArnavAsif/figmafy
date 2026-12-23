@@ -5,6 +5,7 @@ import type {
   Effect,
   FigmaBlendMode,
   Paint,
+  RawAssetRecord,
   RawElementNode,
   Stroke,
 } from '@web2figma/shared-schema';
@@ -16,7 +17,7 @@ import {
   splitTopLevelCommas,
 } from './colorParser.js';
 import { parseCssClipPath, type ParsedClipPath } from './clipPathMapper.js';
-import { isUniformPaint, placeGradientLayer, type BackgroundStrip } from './backgroundLayers.js';
+import { gradientSize, isUniformPaint, placeGradientLayer, placeImageLayer, type BackgroundStrip } from './backgroundLayers.js';
 
 export interface MappedStyles {
   fills: Paint[];
@@ -473,6 +474,7 @@ export function mapVisualStyles(
   raw: RawElementNode,
   options: CaptureOptions,
   warnings: CaptureWarning[],
+  rawAssets: Record<string, RawAssetRecord> = {},
 ): MappedStyles {
   const fills: Paint[] = [];
   const textClippedFills: Paint[] = [];
@@ -499,19 +501,27 @@ export function mapVisualStyles(
   }
 
   // 2. Multi-layer CSS background-image stack (gradients + multiple background images in exact paint order)
-  const bgLayers = parseCssBackgroundLayers(raw.visual.backgroundImage);
   const bgAssetIds = raw.backgroundAssetIds ?? (raw.backgroundAssetId ? [raw.backgroundAssetId] : []);
   const bgSizes = splitTopLevelCommas(raw.visual.backgroundSize || 'auto');
   const bgRepeats = splitTopLevelCommas(raw.visual.backgroundRepeat || 'repeat');
   const bgPositions = splitTopLevelCommas(raw.visual.backgroundPosition || '0% 0%');
   // CSS repeats the size/position/repeat lists to match the image layers.
   const ofLayer = (list: string[], index: number) => list.length ? list[index % list.length] : undefined;
-  let addedAnyBgImage = false;
+  let sawBgImage = false;
   const backgroundStrips: BackgroundStrip[] = [];
   const borderLeft = raw.visual.borderLeft?.width ?? 0;
   const borderTop = raw.visual.borderTop?.width ?? 0;
   const boxW = raw.geometry.width - borderLeft - (raw.visual.borderRight?.width ?? 0);
   const boxH = raw.geometry.height - borderTop - (raw.visual.borderBottom?.width ?? 0);
+
+  const bgLayers = parseCssBackgroundLayers(raw.visual.backgroundImage,
+    (index) => gradientSize(ofLayer(bgSizes, index), boxW, boxH));
+  const box = { x: borderLeft, y: borderTop, width: boxW, height: boxH };
+  // Strips paint above every fill, so once one layer needs a strip, the layers over it do too.
+  const paintWhole = (paint: Paint) => {
+    if (backgroundStrips.length && !isTextClip) backgroundStrips.push({ paint, ...box, full: true });
+    else fillTarget.push(paint);
+  };
 
   for (const layer of bgLayers) {
     if (layer.kind === 'gradient' && options.extractColors) {
@@ -519,7 +529,7 @@ export function mapVisualStyles(
         ofLayer(bgSizes, layer.layerIndex), ofLayer(bgPositions, layer.layerIndex),
         ofLayer(bgRepeats, layer.layerIndex), boxW, boxH, isUniformPaint(layer.paint));
       if (placement.kind === 'full' || isTextClip) {
-        fillTarget.push(layer.paint);
+        paintWhole(layer.paint);
       } else if (placement.kind === 'strip') {
         backgroundStrips.push({ paint: layer.paint, x: borderLeft + placement.x, y: borderTop + placement.y,
           width: placement.width, height: placement.height });
@@ -529,19 +539,34 @@ export function mapVisualStyles(
       if (assetId) {
         const sizeVal = ofLayer(bgSizes, layer.layerIndex) ?? 'auto';
         const repeatVal = ofLayer(bgRepeats, layer.layerIndex) ?? 'repeat';
-        fillTarget.push({
+        const asset = rawAssets[assetId];
+        // SVG backgrounds are drawn as vectors elsewhere; an image-set's file size is not its CSS size.
+        const at = isTextClip || !asset || asset.svgMarkup || asset.mimeType === 'image/svg+xml' ||
+          raw.visual.backgroundImage.includes('image-set(') ? undefined
+          : placeImageLayer(sizeVal, ofLayer(bgPositions, layer.layerIndex), repeatVal, boxW, boxH, asset);
+        const paint: Paint = {
           type: 'IMAGE',
           imageAssetId: assetId,
-          scaleMode: mapBackgroundScaleMode(sizeVal, repeatVal),
+          scaleMode: at ? (at.scale ? 'TILE' : 'FILL') : mapBackgroundScaleMode(sizeVal, repeatVal),
+          ...(at?.scale ? { scalingFactor: at.scale } : {}),
           visible: true,
-        });
-        addedAnyBgImage = true;
+        };
+        sawBgImage = true;
+        const right = at && at.x + at.width, bottom = at && at.y + at.height;
+        if (!at || (Math.abs(at.x) < 1 && Math.abs(at.y) < 1 &&
+            Math.abs(right! - boxW) < 1 && Math.abs(bottom! - boxH) < 1)) {
+          paintWhole(paint);
+        } else if (at.width >= 0.5 && at.height >= 0.5 && at.x < boxW && at.y < boxH && right! > 0 && bottom! > 0) {
+          const spills = at.x < -0.5 || at.y < -0.5 || right! > boxW + 0.5 || bottom! > boxH + 0.5;
+          backgroundStrips.push({ paint, x: borderLeft + at.x, y: borderTop + at.y,
+            width: at.width, height: at.height, ...(spills ? { clip: box } : {}) });
+        }
       }
     }
   }
 
   // Fallback for raw captures that attached backgroundAssetId without full CSS url() string
-  if (options.includeBackgroundImages && !addedAnyBgImage && raw.backgroundAssetId) {
+  if (options.includeBackgroundImages && !sawBgImage && raw.backgroundAssetId) {
     fillTarget.push({
       type: 'IMAGE',
       imageAssetId: raw.backgroundAssetId,

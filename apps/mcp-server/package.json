@@ -1,6 +1,6 @@
 {
   "name": "@figmafy/mcp",
-  "version": "1.8.22",
+  "version": "1.8.23",
   "description": "Figmafy MCP server: let Claude and other MCP clients capture websites with the Figmafy Chrome Extension and import them as editable Figma designs. Runs locally.",
   "type": "module",
   "license": "UNLICENSED",

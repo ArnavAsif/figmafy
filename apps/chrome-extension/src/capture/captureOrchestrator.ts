@@ -34,7 +34,7 @@ import { bakeMaskIcons } from './maskIcons.js';
 import { prepareVideoFrames } from './videoFrames.js';
 import { rasterizePixelSvgs } from './svgPixels.js';
 import { settleScrollVars, type ScrollVarPose } from './scrollVars.js';
-import { settleScrollColors, type ScrollColorPose } from './scrollColors.js';
+import { settleScrollColors, type ScrollColors } from './scrollColors.js';
 import {
   captureCurrentPageState,
   getFullPageDimensions,
@@ -79,7 +79,7 @@ export async function executeWebsiteCapture(
   let poses: Map<HTMLElement, string> | undefined;
   let scrollPoses: Map<HTMLElement, ScrollTransform> | undefined;
   let scrollVars: Map<HTMLElement, ScrollVarPose> | undefined;
-  let scrollColors: Map<HTMLElement, ScrollColorPose> | undefined;
+  let scrollColors: ScrollColors | undefined;
   let pinnedState: PinnedSnapshot | undefined;
   let canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement> | undefined;
   let restorePoses: (() => void) | undefined;

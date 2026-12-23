@@ -76,6 +76,8 @@ export interface ImagePaint {
   type: 'IMAGE';
   imageAssetId: string;
   scaleMode: 'FILL' | 'FIT' | 'CROP' | 'TILE';
+  /** Tile size relative to the image's own size (TILE only) */
+  scalingFactor?: number;
   /** Original CSS object-position or background-position (e.g. "50% 0%") */
   objectPosition?: string;
   naturalWidth?: number;

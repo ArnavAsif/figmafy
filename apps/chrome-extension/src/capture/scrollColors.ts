@@ -5,42 +5,49 @@ import { EXTENSION_IGNORE_ATTR } from './visibility.js';
  * while the paragraph scrolls past (Mews "Knowing your guest inside out…").
  * The scrub runs both ways, so back at the top of the page every letter is
  * grey again. Record the inline colour each element had last while the page
- * swept down, and pin the changed ones to it for the capture.
+ * swept down, and pin it for the capture.
  */
-export interface ScrollColorPose {
-  first: string;
-  last: string;
-}
+export type ScrollColors = Map<HTMLElement, string>;
 
 const ATTR = 'data-web2figma-scroll-color';
 
-export function recordScrollColors(seen: Map<HTMLElement, ScrollColorPose>, viewportH: number): void {
+export function recordScrollColors(seen: ScrollColors, viewportH: number): void {
   try {
     for (const el of Array.from(document.querySelectorAll<HTMLElement>('[style*="color"]'))) {
       const value = el.style.color;
       if (!value) continue;
-      const known = seen.get(el);
-      if (known) {
-        known.last = value;
-        continue;
+      if (!seen.has(el)) {
+        const r = el.getBoundingClientRect();
+        if (r.bottom < 0 || r.top > viewportH) continue;
       }
-      const r = el.getBoundingClientRect();
-      if (r.bottom < 0 || r.top > viewportH) continue;
-      seen.set(el, { first: value, last: value });
+      seen.set(el, value);
     }
   } catch {
     // Best-effort pose tracking
   }
 }
 
-/** Pins every recorded element whose colour changed to the last colour seen. */
-export function settleScrollColors(poses: ReadonlyMap<HTMLElement, ScrollColorPose>): (() => void) | undefined {
+function inStuckHeader(el: Element): boolean {
+  for (let up: Element | null = el; up; up = up.parentElement) {
+    if (/fixed|sticky/.test(getComputedStyle(up).position)) {
+      return up.getBoundingClientRect().top + window.scrollY < window.innerHeight;
+    }
+  }
+  return false;
+}
+
+/**
+ * Pins every recorded element to the last colour seen. A big scroll step can
+ * meet a letter only after it darkened, so "it never changed" proves nothing.
+ * A header stuck to the first screen keeps the colour it has at the top.
+ */
+export function settleScrollColors(colors: ScrollColors): (() => void) | undefined {
   const rules: string[] = [];
   const marked: HTMLElement[] = [];
-  for (const [el, pose] of poses) {
-    if (pose.first === pose.last || !el.isConnected || !CSS.supports('color', pose.last)) continue;
+  for (const [el, color] of colors) {
+    if (!el.isConnected || inStuckHeader(el)) continue;
     el.setAttribute(ATTR, String(marked.length));
-    rules.push(`[${ATTR}="${marked.length}"]{color:${pose.last} !important}`);
+    rules.push(`[${ATTR}="${marked.length}"]{color:${color} !important}`);
     marked.push(el);
   }
   if (!marked.length) return undefined;

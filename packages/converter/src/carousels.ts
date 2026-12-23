@@ -120,6 +120,12 @@ function wrapLeft(track: DesignNode, keep: Placed[], width: number) {
   if (track.layoutMode !== 'NONE') track.layoutMode = 'NONE';
 }
 
+/** Whether anything under `node` paints above `top` or below `bottom` (in the node's parent's coordinates). */
+function spills(node: DesignNode, top: number, bottom: number): boolean {
+  if (node.y < top - 1 || node.y + node.height > bottom + 1) return true;
+  return !node.clipping && node.children.some(c => spills(c, top - node.y, bottom - node.y));
+}
+
 /** Unclips carousels in place; returns how many were revealed. */
 export function revealCarousels(root: DesignNode): number {
   let revealed = 0;
@@ -134,6 +140,13 @@ export function revealCarousels(root: DesignNode): number {
         wrapLeft(found.track, items, node.width);
         const left = Math.min(0, ...items.map(i => i.left));
         const right = Math.max(node.width, ...items.map(i => i.right));
+        // The box also cropped its cards' height (a tall photo behind a short
+        // slide). Each such card takes over that crop, or it would cover the
+        // sections around the slider.
+        const trackY = found.path.reduce((y, step) => y + step.y, 0);
+        for (const { node: item } of items) {
+          if (spills(item, -trackY, node.height - trackY)) item.clipping = true;
+        }
         node.clipping = false;
         for (const step of found.path) step.clipping = false;
         for (const up of ancestors) {

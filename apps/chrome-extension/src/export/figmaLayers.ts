@@ -35,7 +35,7 @@ function paints(fills: Paint[], refs: ImageRefs) {
       if (!ref) continue;
       const { animatedImage, ...image } = ref;
       result.push({
-        ...common, image, transform: identity, scale: 1,
+        ...common, image, transform: identity, scale: fill.scalingFactor ?? 1,
         ...(animatedImage && { animatedImage, animationFrame: 0 }),
         imageScaleMode: fill.scaleMode === 'CROP' ? 'FILL' : fill.scaleMode,
       });

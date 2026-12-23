@@ -4,7 +4,7 @@ import { EXTENSION_IGNORE_ATTR } from './visibility.js';
 import { captureVisibleSurfaces } from './captureEmbeds.js';
 import { entersFromBelow, snapshotPinnedState, type PinnedSnapshot } from './captureState.js';
 import { recordScrollVars, type ScrollVarPose } from './scrollVars.js';
-import { recordScrollColors, type ScrollColorPose } from './scrollColors.js';
+import { recordScrollColors, type ScrollColors } from './scrollColors.js';
 
 
 export interface SavedPageState {
@@ -20,7 +20,7 @@ export interface FullPagePrepResult {
   visibleTransforms: Map<HTMLElement, string>;
   scrollTransforms: Map<HTMLElement, ScrollTransform>;
   scrollVars: Map<HTMLElement, ScrollVarPose>;
-  scrollColors: Map<HTMLElement, ScrollColorPose>;
+  scrollColors: ScrollColors;
   pinned?: PinnedSnapshot;
   canvasFrames: Map<HTMLCanvasElement, HTMLCanvasElement>;
   restoreLazyImages: () => void;
@@ -547,7 +547,7 @@ export async function prepareFullPageForCapture(
   const visibleTransforms = new Map<HTMLElement, string>();
   const scrollTransforms = new Map<HTMLElement, ScrollTransform>();
   const scrollVars = new Map<HTMLElement, ScrollVarPose>();
-  const scrollColors = new Map<HTMLElement, ScrollColorPose>();
+  const scrollColors = new Map() as ScrollColors;
   let stopWatchingVisibility: (() => void) | undefined;
 
   try {

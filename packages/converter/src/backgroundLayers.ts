@@ -1,4 +1,4 @@
-import type { DesignNode, Paint, RawElementNode } from '@web2figma/shared-schema';
+import type { CornerRadius, DesignNode, Paint, RawElementNode } from '@web2figma/shared-schema';
 
 /**
  * Where one CSS gradient background layer paints inside its element.
@@ -119,6 +119,75 @@ export function isUniformPaint(paint: Paint): boolean {
     same(color.b, first.color.b) && same(color.a, first.color.a));
 }
 
+/** Tile size of a gradient layer; undefined when the size uses unknown units. */
+export function gradientSize(size: string | undefined, boxW: number, boxH: number) {
+  const value = (size ?? 'auto').trim().toLowerCase();
+  if (value === 'cover' || value === 'contain') return { width: boxW, height: boxH };
+  const [sx = 'auto', sy = 'auto'] = tokens(value);
+  const width = sx === 'auto' ? boxW : cssLength(sx, boxW);
+  const height = sy === 'auto' ? boxH : cssLength(sy, boxH);
+  return width === undefined || height === undefined ? undefined : { width, height };
+}
+
+function repeatAxes(repeat: string | undefined): [boolean, boolean] {
+  const [x, y = x] = tokens((repeat ?? 'repeat').toLowerCase());
+  if (x === 'repeat-x') return [true, false];
+  if (x === 'repeat-y') return [false, true];
+  return [x !== 'no-repeat', y !== 'no-repeat'];
+}
+
+/** Top-left corner of a layer, given the free space (box minus tile) on each axis. */
+function layerOffset(position: string | undefined, freeX: number, freeY: number) {
+  const parts = tokens((position ?? '0% 0%').toLowerCase()).map((p) => POSITION_KEYWORDS[p] ?? p);
+  if (parts.length === 1) parts.push('50%');
+  if (parts.length !== 2) return undefined;
+  const x = cssLength(parts[0]!, freeX);
+  const y = cssLength(parts[1]!, freeY);
+  return x === undefined || y === undefined ? undefined : { x, y };
+}
+
+/**
+ * Where an image layer paints. `scale` is set when it tiles. Undefined means
+ * the size is unknown (or `cover`), so Figma's own FILL/FIT/TILE is used.
+ */
+export function placeImageLayer(
+  size: string | undefined,
+  position: string | undefined,
+  repeat: string | undefined,
+  boxW: number,
+  boxH: number,
+  natural: { width?: number; height?: number } | undefined,
+): { x: number; y: number; width: number; height: number; scale?: number } | undefined {
+  const value = (size ?? 'auto').trim().toLowerCase();
+  const natW = natural?.width, natH = natural?.height;
+  if (value === 'cover' || !natW || !natH || boxW <= 0 || boxH <= 0) return undefined;
+  let width: number | undefined, height: number | undefined;
+  if (value === 'contain') {
+    width = natW * Math.min(boxW / natW, boxH / natH);
+  } else {
+    const [sx = 'auto', sy = 'auto'] = tokens(value);
+    width = sx === 'auto' ? undefined : cssLength(sx, boxW);
+    height = sy === 'auto' ? undefined : cssLength(sy, boxH);
+    if ((sx !== 'auto' && width === undefined) || (sy !== 'auto' && height === undefined)) return undefined;
+    if (sx === 'auto' && sy === 'auto') width = natW;
+  }
+  width ??= height! * natW / natH;
+  height ??= width * natH / natW;
+  const at = layerOffset(position, boxW - width, boxH - height);
+  if (!at) return undefined;
+  const [repeatX, repeatY] = repeatAxes(repeat);
+  // An image that already covers the axis shows once, whatever `repeat` says.
+  const tileX = repeatX && width > 0 && !(at.x < 0.5 && at.x + width > boxW - 0.5);
+  const tileY = repeatY && height > 0 && !(at.y < 0.5 && at.y + height > boxH - 0.5);
+  if (!tileX && !tileY) return { ...at, width, height };
+  // shortcut: tiles start at the area's corner, so a shifted pattern loses its phase;
+  // upgrade to an image transform if a site needs it.
+  return {
+    x: tileX ? 0 : at.x, y: tileY ? 0 : at.y,
+    width: tileX ? boxW : width, height: tileY ? boxH : height, scale: width / natW,
+  };
+}
+
 /** Places one gradient layer in a `boxW` × `boxH` background positioning area. */
 export function placeGradientLayer(
   size: string | undefined,
@@ -128,25 +197,13 @@ export function placeGradientLayer(
   boxH: number,
   uniform: boolean,
 ): GradientPlacement {
-  const sizeValue = (size ?? 'auto').trim().toLowerCase();
-  let width = boxW;
-  let height = boxH;
-  if (sizeValue !== 'cover' && sizeValue !== 'contain') {
-    const [sx = 'auto', sy = 'auto'] = tokens(sizeValue);
-    const w = sx === 'auto' ? boxW : cssLength(sx, boxW);
-    const h = sy === 'auto' ? boxH : cssLength(sy, boxH);
-    // Unknown units keep the old full-box behaviour.
-    if (w === undefined || h === undefined) return { kind: 'full' };
-    width = w;
-    height = h;
-  }
+  const tile = gradientSize(size, boxW, boxH);
+  // Unknown units keep the old full-box behaviour.
+  if (!tile) return { kind: 'full' };
+  const { width, height } = tile;
   if (width < 0.5 || height < 0.5) return { kind: 'skip' };
 
-  const repeatTokens = tokens((repeat ?? 'repeat').toLowerCase());
-  const repeatX = repeatTokens[0] === 'repeat-x' ? true : repeatTokens[0] === 'repeat-y' ? false
-    : repeatTokens[0] !== 'no-repeat';
-  const repeatY = repeatTokens[0] === 'repeat-y' ? true : repeatTokens[0] === 'repeat-x' ? false
-    : (repeatTokens[1] ?? repeatTokens[0]) !== 'no-repeat';
+  const [repeatX, repeatY] = repeatAxes(repeat);
 
   const coversX = width >= boxW - 0.5;
   const coversY = height >= boxH - 0.5;
@@ -156,12 +213,9 @@ export function placeGradientLayer(
     return { kind: 'full' };
   }
 
-  const parts = tokens((position ?? '0% 0%').toLowerCase()).map((p) => POSITION_KEYWORDS[p] ?? p);
-  if (parts.length === 1) parts.push('50%');
-  if (parts.length !== 2) return { kind: 'full' };
-  const px = cssLength(parts[0]!, boxW - width);
-  const py = cssLength(parts[1]!, boxH - height);
-  if (px === undefined || py === undefined) return { kind: 'full' };
+  const at = layerOffset(position, boxW - width, boxH - height);
+  if (!at) return { kind: 'full' };
+  const { x: px, y: py } = at;
 
   let x = repeatX ? 0 : px;
   let y = repeatY ? 0 : py;
@@ -183,11 +237,17 @@ export interface BackgroundStrip {
   y: number;
   width: number;
   height: number;
+  /** The padding box, for an image that runs past it and must be cropped. */
+  clip?: { x: number; y: number; width: number; height: number };
+  /** The strip fills the whole element, so it takes the element's corners. */
+  full?: boolean;
 }
 
 /** A painted part of the element's background, drawn under its content. */
-export function backgroundStripNode(raw: RawElementNode, strip: BackgroundStrip, index: number): DesignNode {
-  return {
+export function backgroundStripNode(raw: RawElementNode, strip: BackgroundStrip, index: number,
+  corners: CornerRadius): DesignNode {
+  const square = { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 };
+  const node: DesignNode = {
     id: `${raw.id}-bg${index}`,
     type: 'RECTANGLE',
     name: 'Background',
@@ -200,7 +260,7 @@ export function backgroundStripNode(raw: RawElementNode, strip: BackgroundStrip,
     strokes: [],
     effects: [],
     opacity: 1,
-    cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
+    cornerRadius: strip.full ? corners : square,
     clipping: false,
     layoutMode: 'NONE',
     layoutPositioning: 'ABSOLUTE',
@@ -211,5 +271,11 @@ export function backgroundStripNode(raw: RawElementNode, strip: BackgroundStrip,
     constraints: { horizontal: 'MIN', vertical: 'MIN' },
     children: [],
     metadata: { sourceTag: raw.tag, sourceClasses: raw.classNames, isPseudo: raw.isPseudo },
+  };
+  const { clip } = strip;
+  if (!clip) return node;
+  return {
+    ...node, ...clip, id: `${node.id}-clip`, type: 'FRAME', fills: [], clipping: true, cornerRadius: corners,
+    children: [{ ...node, x: strip.x - clip.x, y: strip.y - clip.y }],
   };
 }

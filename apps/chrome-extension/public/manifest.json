@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Figmafy",
-  "version": "1.8.22",
+  "version": "1.8.23",
   "description": "Capture accessible websites in Chrome and convert them into editable Figma layers locally.",
   "permissions": [
     "activeTab",

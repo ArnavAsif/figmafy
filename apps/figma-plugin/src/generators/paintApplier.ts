@@ -168,6 +168,7 @@ export function buildFigmaPaints(
         type: 'IMAGE',
         imageHash: hash,
         scaleMode: p.scaleMode === 'CROP' ? 'FILL' : p.scaleMode,
+        ...(p.scaleMode === 'TILE' && p.scalingFactor ? { scalingFactor: p.scalingFactor } : {}),
         opacity: clamp01(p.opacity ?? 1),
         visible: true,
       });
