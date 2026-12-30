@@ -1,3 +1,4 @@
+import { parseSingleCssGradient } from './colorParser.js';
 import type { CornerRadius, DesignNode, Paint, RawElementNode } from '@web2figma/shared-schema';
 
 /**
@@ -14,6 +15,9 @@ export type GradientPlacement =
   | { kind: 'strip'; x: number; y: number; width: number; height: number };
 
 /** Splits on top-level whitespace, keeping `min(100%, 18px)` together. */
+/** Splits a CSS list on spaces, keeping `calc(...)` whole. */
+export const lengthTokens = (value: string): string[] => tokens(value.trim());
+
 function tokens(value: string): string[] {
   const out: string[] = [];
   let depth = 0;
@@ -134,6 +138,21 @@ function repeatAxes(repeat: string | undefined): [boolean, boolean] {
   if (x === 'repeat-x') return [true, false];
   if (x === 'repeat-y') return [false, true];
   return [x !== 'no-repeat', y !== 'no-repeat'];
+}
+
+/**
+ * True for a gradient layer that repeats as a pattern: dots, grid lines,
+ * hatching. Repeats in a hairline are dashed rules, which become strokes.
+ */
+export function isTiledGradient(layer: string, size: string, repeat: string, boxW: number, boxH: number): boolean {
+  if (!/gradient\(/.test(layer) || /url\(/.test(layer) || boxW < 1 || boxH < 1) return false;
+  const tile = gradientSize(size, boxW, boxH);
+  if (!tile || tile.width < 0.5 || tile.height < 0.5) return false;
+  if (/^\s*repeating-/.test(layer)) return Math.min(tile.width, tile.height, boxW, boxH) > 3;
+  const [repeatX, repeatY] = repeatAxes(repeat);
+  if (!(repeatX && tile.width < boxW - 0.5) && !(repeatY && tile.height < boxH - 0.5)) return false;
+  const paint = parseSingleCssGradient(layer.trim(), tile);
+  return !paint || !isUniformPaint(paint);
 }
 
 /** Top-left corner of a layer, given the free space (box minus tile) on each axis. */

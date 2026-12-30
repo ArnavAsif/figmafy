@@ -46,7 +46,9 @@ function familyKey(family: string) {
 }
 
 /** The script font for a character, or undefined for Latin, digits, marks and spaces. */
-function scriptFamily(char: string, kana: boolean): string | undefined {
+function scriptFamily(char: string, kana: boolean, current?: string): string | undefined {
+  // Shared signs (the danda of Bangla and Hindi) stay with the script around them.
+  if (SCRIPT_FONTS.some(([re, family]) => family === current && re.test(char))) return current;
   for (const [re, family] of SCRIPT_FONTS) {
     if (!re.test(char)) continue;
     // Japanese text uses Han ideographs too.
@@ -66,8 +68,10 @@ function retarget(typography: TypographyStyle, family: string): TypographyStyle 
  * Figma may lack goes to Noto Sans, since the layer then has no cached
  * glyphs to show it. The characters, UTF-16 offsets, links and fills of
  * every run are kept. Returns the node unchanged when no script needs this.
+ * With `drawn`, the layer has outlines for all its text, so the Latin part
+ * keeps the page's font.
  */
-export function withScriptFonts(node: DesignNode): DesignNode {
+export function withScriptFonts(node: DesignNode, drawn = false): DesignNode {
   const text = node.text ?? '';
   const base = node.typography;
   if (!base || !needsNativeShaping(text)) return node;
@@ -75,13 +79,16 @@ export function withScriptFonts(node: DesignNode): DesignNode {
   const runs: TextStyleRange[] = node.textRuns?.length ? node.textRuns : [{ start: 0, end: text.length, typography: base }];
   const out: TextStyleRange[] = [];
   let current: string | undefined;
+  let script: string | undefined;
   let lastRun: TextStyleRange | undefined;
   for (const run of runs) {
-    const keep = FIGMA_FONTS.has(familyKey(run.typography.fontFamily));
+    const keep = drawn || FIGMA_FONTS.has(familyKey(run.typography.fontFamily));
     let index = run.start;
     for (const char of text.slice(run.start, run.end)) {
       // Marks, joiners and spaces stay with the script before them.
-      const own = scriptFamily(char, kana);
+      const noto = scriptFamily(char, kana, script);
+      if (noto) script = noto;
+      const own = noto && (run.typography.scriptFontFamily ?? noto);
       const neutral = !own && /[\p{Mark}\p{Cf}\s]/u.test(char);
       const family = own ?? (neutral && current ? current : keep ? run.typography.fontFamily : 'Noto Sans');
       const last = out[out.length - 1];
@@ -97,7 +104,9 @@ export function withScriptFonts(node: DesignNode): DesignNode {
     }
   }
   const first = out[0]?.typography ?? base;
-  return { ...node, typography: { ...base, ...first, fontSize: base.fontSize }, textRuns: out };
+  // Only the font: the line breaks and alignment belong to the whole paragraph.
+  const { fontFamily, fontFallbacks, fontWeight, fontStyle, fontStyleName, fontPostscript, fontFaceId, color } = first;
+  return { ...node, typography: { ...base, fontFamily, fontFallbacks, fontWeight, fontStyle, fontStyleName, fontPostscript, fontFaceId, color }, textRuns: out };
 }
 
 /**

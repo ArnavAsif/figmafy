@@ -7,6 +7,7 @@ import {
   isFigmaNativeRasterMime,
   parseDataUri,
 } from '@web2figma/asset-manager';
+import { freezeStops, inlinePaintServers, inlineUses } from './svgReferences.js';
 import { extractCssBackgroundUrls } from '@web2figma/converter';
 import { drawVideoFrame, showsFrames, videoFrame } from '../capture/videoFrames.js';
 import {
@@ -122,6 +123,16 @@ export function extractCanvasImageFilter(rawFilter: string | undefined): string 
   }
 
   return kept.length > 0 ? kept.join(' ') : undefined;
+}
+
+/** The colour filters on a picture: its own, then those of the boxes around it. */
+export function imageFilter(el: Element, style: CSSStyleDeclaration): string | undefined {
+  const filters = [extractCanvasImageFilter(style.filter)];
+  for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+    const { filter } = getComputedStyle(parent);
+    if (filter && filter !== 'none') filters.push(extractCanvasImageFilter(filter));
+  }
+  return filters.filter(Boolean).join(' ') || undefined;
 }
 
 /**
@@ -399,15 +410,16 @@ export function extractInlineSvg(
   if (shapes.length <= 128 && !svgEl.querySelector('style')) {
     const copies = clone.querySelectorAll<SVGElement>(selector);
     shapes.forEach((shape, index) => {
-      if (shape.closest('defs,mask,clipPath,symbol')) return;
+      // A symbol or a shared shape takes its paint from the `<use>` that shows it.
+      if (shape.closest('symbol') || (shape.closest('defs') && !shape.closest('mask,pattern,clipPath,marker'))) return;
       const computed = window.getComputedStyle(shape);
       const copy = copies[index]!;
       for (const key of ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin',
         'fill-opacity', 'stroke-opacity', 'fill-rule', 'opacity']) {
         const value = computed.getPropertyValue(key);
-        if (value && !value.includes('url(')) {
+        if (value) {
           copy.style.removeProperty(key);
-          copy.setAttribute(key, value);
+          copy.setAttribute(key, value.replace(/url\(\s*"?[^"#)]*#([^")]+)"?\s*\)/, 'url(#$1)'));
         }
       }
       // CSS transforms use a separate origin, while SVG matrix() includes it.
@@ -442,6 +454,13 @@ export function extractInlineSvg(
       }
     });
   }
+
+  // The element's own movement is already part of its box on the page.
+  for (const key of ['transform', 'rotate', 'scale', 'translate', 'transition']) clone.style?.removeProperty(key);
+  if (clone.hasAttribute('style') && !clone.style?.length) clone.removeAttribute('style');
+  freezeStops(clone, svgEl);
+  inlineUses(clone, svgEl, width, height);
+  inlinePaintServers(clone, svgEl);
 
   if (!clone.getAttribute('xmlns')) {
     clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
@@ -579,7 +598,7 @@ export function extractImageElement(
 
   const naturalW = imgEl.naturalWidth || Math.round(imgEl.clientWidth) || undefined;
   const naturalH = imgEl.naturalHeight || Math.round(imgEl.clientHeight) || undefined;
-  const canvasFilter = extractCanvasImageFilter(style.filter);
+  const canvasFilter = imageFilter(imgEl, style);
 
   const asset = registry.registerImageUrl(
     absoluteUrl,
@@ -793,6 +812,7 @@ export function extractVideoPosterElement(
 export function extractAllBackgroundImageAssets(
   backgroundImage: string,
   registry: AssetRegistry,
+  filter?: string,
 ): string[] {
   const urls = extractCssBackgroundUrls(backgroundImage);
   if (urls.length === 0) return [];
@@ -807,7 +827,7 @@ export function extractAllBackgroundImageAssets(
         continue;
       }
     }
-    const asset = registry.registerImageUrl(resolved, 'background');
+    const asset = registry.registerImageUrl(resolved, 'background', undefined, filter);
     ids.push(asset.id);
   }
   return ids;

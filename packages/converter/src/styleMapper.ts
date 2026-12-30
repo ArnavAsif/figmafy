@@ -16,7 +16,8 @@ import {
   parseRepeatingGradientDashedBorder,
   splitTopLevelCommas,
 } from './colorParser.js';
-import { parseCssClipPath, type ParsedClipPath } from './clipPathMapper.js';
+import { parseColorFilter } from './colorFilter.js';
+import { clipFromShapes, parseCssClipPath, type ParsedClipPath } from './clipPathMapper.js';
 import { gradientSize, isUniformPaint, placeGradientLayer, placeImageLayer, type BackgroundStrip } from './backgroundLayers.js';
 
 export interface MappedStyles {
@@ -465,6 +466,22 @@ function mapBorderStrokes(raw: RawElementNode, options: CaptureOptions): Stroke[
   ];
 }
 
+/** Turns paints that only show in a rim of the box into inside strokes. */
+function ringStrokes(paints: Paint[], side: { top: number; right: number; bottom: number; left: number }): Stroke[] {
+  const weight = Math.max(side.top, side.right, side.bottom, side.left);
+  if (weight <= 0) return [];
+  const even = [side.top, side.right, side.bottom, side.left].every(v => Math.abs(v - weight) < 0.05);
+  return paints.map(paint => ({
+    color: paint.type === 'SOLID' ? paint.color
+      : 'gradientStops' in paint ? paint.gradientStops[0]!.color : { r: 0, g: 0, b: 0, a: 1 },
+    ...(paint.type === 'SOLID' ? {} : { paint }),
+    weight,
+    ...(even ? {} : { topWeight: side.top, rightWeight: side.right, bottomWeight: side.bottom, leftWeight: side.left }),
+    align: 'INSIDE' as const,
+    style: 'SOLID' as const,
+  }));
+}
+
 /**
  * Maps CSS visual properties into Figma fills (solid + stacked gradients + stacked background images),
  * strokes, effects (box-shadows + blur + backdrop-filter BACKGROUND_BLUR), corner radii,
@@ -523,7 +540,18 @@ export function mapVisualStyles(
     else fillTarget.push(paint);
   };
 
+  // `background-clip: padding-box, border-box` under a transparent border is a
+  // gradient border: the lower layer only shows in the border's width.
+  const clips = splitTopLevelCommas(bgClipNorm);
+  const rimmed = clips.length > 1 && clips[0] === 'padding-box' && borderLeft > 0 &&
+    !isVisibleColor(parseCssColor(raw.visual.borderLeft.color));
+  const rim: Paint[] = [];
+
   for (const layer of bgLayers) {
+    if (layer.kind === 'gradient' && rimmed && ofLayer(clips, layer.layerIndex) === 'border-box') {
+      rim.push(layer.paint);
+      continue;
+    }
     if (layer.kind === 'gradient' && options.extractColors) {
       const placement = placeGradientLayer(
         ofLayer(bgSizes, layer.layerIndex), ofLayer(bgPositions, layer.layerIndex),
@@ -577,6 +605,17 @@ export function mapVisualStyles(
 
   // 3. Strokes (borders, repeating-linear-gradient dashed divider lines, or CSS outline as OUTSIDE stroke)
   const strokes = mapBorderStrokes(raw, options);
+  const ring = raw.visual.maskRing;
+  if (ring) {
+    // The mask leaves only the rim of the background: that is a border.
+    if (options.includeBordersAndShadows) strokes.unshift(...ringStrokes(fills, ring));
+    fills.length = 0;
+    backgroundStrips.length = 0;
+  }
+  if (rim.length && options.includeBordersAndShadows) {
+    strokes.push(...ringStrokes(rim, { top: borderTop, right: raw.visual.borderRight.width,
+      bottom: raw.visual.borderBottom.width, left: borderLeft }));
+  }
   if (strokes.length === 0 && options.includeBordersAndShadows) {
     const dashedBgStroke = parseRepeatingGradientDashedBorder(
       raw.visual.backgroundImage,
@@ -595,6 +634,15 @@ export function mapVisualStyles(
   const effects: Effect[] = [];
   if (options.includeBordersAndShadows) {
     effects.push(...parseBoxShadows(raw.visual.boxShadow));
+    // An outline drawn as `box-shadow: 0 0 0 1px` round a box without a fill:
+    // Figma has no shape there to cast it from, and would shade the text.
+    const painted = fills.some(fill => fill.visible !== false && (fill.type !== 'SOLID' || fill.color.a > 0));
+    const ring = effects.findIndex(effect => 'spread' in effect && (effect.spread ?? 0) > 0 && !effect.radius && !effect.offset?.x && !effect.offset?.y);
+    const line = effects[ring];
+    if (line?.color && !painted && !strokes.length && (line.type === 'DROP_SHADOW' || line.type === 'INNER_SHADOW')) {
+      effects.splice(ring, 1);
+      strokes.push({ color: line.color, weight: line.spread ?? 1, align: line.type === 'DROP_SHADOW' ? 'OUTSIDE' : 'INSIDE', style: 'SOLID' });
+    }
   }
 
   if (raw.visual.filter && raw.visual.filter !== 'none') {
@@ -617,8 +665,8 @@ export function mapVisualStyles(
             effects.push(dropShadow);
           }
         }
-      } else if (raw.tag.toLowerCase() !== 'img') {
-        // Color filters on <img> are baked into the rasterized PNG; only report remaining filters on non-img elements
+      } else if (!parseColorFilter(fn.full)) {
+        // Colour filters repaint the finished layer (filterLayerColors).
         unhandledFilters.push(fn.full);
       }
     }
@@ -649,7 +697,9 @@ export function mapVisualStyles(
   // Only report UNSUPPORTED_CSS when clip-path uses an unresolvable reference like `url(#external)`.
   let parsedClipPath: ParsedClipPath | undefined;
   if (raw.visual.clipPath && raw.visual.clipPath !== 'none') {
-    const parsed = parseCssClipPath(raw.visual.clipPath, raw.geometry.width, raw.geometry.height);
+    const parsed = raw.visual.clipShapes
+      ? clipFromShapes(raw.visual.clipShapes, raw.geometry.width, raw.geometry.height)
+      : parseCssClipPath(raw.visual.clipPath, raw.geometry.width, raw.geometry.height);
     if (parsed) {
       parsedClipPath = parsed;
     } else {
@@ -663,11 +713,9 @@ export function mapVisualStyles(
   }
 
   // 5. Transform rotation & pre-transform local box decomposition
-  const transformInfo = extractTransformRotation(
-    raw.geometry.transform,
-    raw.geometry.offsetWidth,
-    raw.geometry.offsetHeight,
-  );
+  const transformInfo: ReturnType<typeof extractTransformRotation> = raw.geometry.rotation !== undefined
+    ? { rotationDeg: raw.geometry.rotation }
+    : extractTransformRotation(raw.geometry.transform, raw.geometry.offsetWidth, raw.geometry.offsetHeight);
   if (transformInfo.unsupported) {
     unsupportedCss.transform = transformInfo.unsupported;
   }

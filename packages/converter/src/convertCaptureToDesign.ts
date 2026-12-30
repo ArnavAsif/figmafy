@@ -17,19 +17,20 @@ import {
   type Web2FigmaDocument,
 } from '@web2figma/shared-schema';
 import { buildQualityReport } from './fidelityValidator.js';
+import { filterLayerColors, parseColorFilter } from './colorFilter.js';
 import { detectCssBorderTriangle } from './clipPathMapper.js';
-import { isVisibleColor, parseCssColor } from './colorParser.js';
+import { isVisibleColor, parseCssBackgroundLayers, parseCssColor, splitTopLevelCommas } from './colorParser.js';
 import { mapLayout } from './layoutMapper.js';
 import { svgBackground } from './svgBackground.js';
-import { backgroundStripNode } from './backgroundLayers.js';
+import { backgroundStripNode, cssLength, lengthTokens, gradientSize, isUniformPaint, placeGradientLayer } from './backgroundLayers.js';
 import {
   assignRepeatedSiblingNames,
   buildLayerName,
   classifyNodeType,
   hasVisualContainerBox,
 } from './nodeClassifier.js';
-import { tryConsolidateRichText } from './richTextMerger.js';
-import { sortByVisualStackingOrder } from './stackingOrder.js';
+import { gradientOnLayer, tryConsolidateRichText } from './richTextMerger.js';
+import { placeOverlays, sortByVisualStackingOrder } from './stackingOrder.js';
 import {
   mapObjectFitToScaleMode,
   mapVisualStyles,
@@ -169,10 +170,151 @@ function paddingShiftsText(raw: RawElementNode, text: DesignNode): boolean {
   const align = text.typography.textAlignHorizontal;
   const shiftX = align === 'CENTER' ? Math.abs(left - right) / 2 : align === 'RIGHT' ? right : left;
   const shiftY = text.typography.textAlignVertical === 'CENTER' ? Math.abs(top - bottom) / 2 : top;
+  // `text-box: trim-both` leaves a box lower than its line: the words start above it.
+  const line = raw.typography.measuredLines?.[0], { lineHeightPx = 0 } = text.typography;
+  if (line?.top !== undefined && line.height && raw.geometry.height < lineHeightPx - 2 && !text.typography.textAlignVertical &&
+      Math.abs(line.top + line.height / 2 - raw.geometry.y - top - lineHeightPx / 2) > 2) return true;
   return shiftX > 1 || shiftY > 1;
 }
 
-function convertRawNode(
+/** The element's identity stays on its own layer, not on the crop around it. */
+function wrapperMetadata({ metadata }: DesignNode): DesignNode['metadata'] {
+  return { sourceTag: '#clip', ...(metadata?.positionMode ? { positionMode: metadata.positionMode } : {}) };
+}
+
+/**
+ * Fades a layer the way its CSS gradient mask does: the mask is painted first
+ * in a frame around it, and its alpha shows or hides what comes after.
+ */
+function withGradientMask(raw: RawElementNode, node: DesignNode, x: number, y: number): DesignNode {
+  const { mask } = raw.visual;
+  const { width, height } = raw.geometry;
+  if (!mask || width < 1 || height < 1) return node;
+  const sizes = splitTopLevelCommas(mask.size);
+  const positions = splitTopLevelCommas(mask.position);
+  const repeats = splitTopLevelCommas(mask.repeat);
+  const of = (list: string[], index: number) => list.length ? list[index % list.length] : undefined;
+  const masks: DesignNode[] = [];
+  for (const layer of parseCssBackgroundLayers(mask.image, i => gradientSize(of(sizes, i), width, height))) {
+    if (layer.kind !== 'gradient') return node;
+    const alphas = layer.paint.gradientStops.map(stop => stop.color.a);
+    const at = placeGradientLayer(of(sizes, layer.layerIndex), of(positions, layer.layerIndex),
+      of(repeats, layer.layerIndex), width, height, isUniformPaint(layer.paint));
+    if (at.kind === 'skip') return node;
+    if (at.kind === 'full' && Math.min(...alphas) > 0.99) {
+      if (mask.intersect) continue;
+      return node;
+    }
+    const box = at.kind === 'strip' ? at : { x: 0, y: 0, width, height };
+    masks.push({ ...backgroundStripNode(raw, { ...box, paint: layer.paint }, masks.length,
+      { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 }), name: 'Mask', layoutPositioning: undefined });
+  }
+  // An element masked away completely waits for a reveal: keep it visible.
+  const shown = masks.some(({ fills: [paint] }) => paint && 'gradientStops' in paint &&
+    paint.gradientStops.some(stop => stop.color.a > 0.01));
+  if (!masks.length || !shown) return node;
+  const { rotation, blendMode, layoutPositioning, opacity, ...layer } = node;
+  const square = { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 };
+  let content: DesignNode = { ...layer, opacity: 1, x: round2(node.x - x), y: round2(node.y - y) };
+  const groups = mask.intersect || masks.length === 1 ? masks.map(m => [m]) : [masks];
+  groups.forEach((group, i) => {
+    const single = group.length === 1 ? { ...group[0]!, isMask: true } : {
+      ...group[0]!, id: `${raw.id}-mask`, type: 'FRAME' as const, x: 0, y: 0, width, height, fills: [], children: group, isMask: true,
+    };
+    const outer = i === groups.length - 1;
+    content = {
+      ...single, id: `${raw.id}-masked${i}`, type: 'FRAME', name: node.name, isMask: undefined,
+      x: outer ? x : 0, y: outer ? y : 0, width, height, fills: [], clipping: true, cornerRadius: square,
+      ...(outer ? { rotation, blendMode, layoutPositioning, opacity } : {}),
+      children: [single, content], metadata: wrapperMetadata(node),
+    };
+  });
+  return content;
+}
+
+/** Layers turn around their own centre: how far uneven padding moves that centre, beyond the upright offset. */
+function padShift(rotation: number, dx: number, dy: number): { x: number; y: number } {
+  const angle = (rotation * Math.PI) / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  return { x: (dx * cos - dy * sin - dx) / 2, y: (dx * sin + dy * cos - dy) / 2 };
+}
+
+/** Cuts a layer to its polygon or circle `clip-path`. */
+function withShapeClip(raw: RawElementNode, node: DesignNode, x: number, y: number): DesignNode {
+  if (!node.clipMaskSvg) return node;
+  const { clipMaskSvg, rotation, blendMode, layoutPositioning, opacity, ...layer } = node;
+  const { width, height } = raw.geometry;
+  const shape = backgroundStripNode(raw, { paint: { type: 'SOLID', color: { r: 0, g: 0, b: 0, a: 1 }, visible: true }, x: 0, y: 0, width, height }, 0,
+    { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 });
+  return {
+    ...shape, id: `${raw.id}-clip`, type: 'FRAME', name: node.name, x, y, fills: [], clipping: true,
+    rotation, blendMode, layoutPositioning, opacity, metadata: wrapperMetadata(node),
+    children: [
+      { ...shape, id: `${raw.id}-mask`, type: 'VECTOR', name: 'Mask', fills: [], svgMarkup: clipMaskSvg, isMask: true, layoutPositioning: undefined },
+      { ...layer, opacity: 1, x: round2(node.x - x), y: round2(node.y - y) },
+    ],
+  };
+}
+
+/** An `inset()` clip is a plain crop, with or without round corners. */
+function withInsetClip(raw: RawElementNode, node: DesignNode): DesignNode {
+  const match = /^inset\((.*)\)$/.exec(raw.visual.clipPath);
+  if (!match || !node.clipMaskSvg) return node;
+  const { width, height } = raw.geometry;
+  const [insets = '', round = ''] = match[1]!.split(/\bround\b/);
+  const read = (text: string, whole: [number, number]) => {
+    const [a, b = a, c = a, d = b] = lengthTokens(text).map((token, i) => cssLength(token, whole[i % 2]!) ?? 0);
+    return [a ?? 0, b ?? 0, c ?? 0, d ?? 0] as const;
+  };
+  const [top, right, bottom, left] = read(insets, [height, width]);
+  const box = { width: width - left - right, height: height - top - bottom };
+  const { clipMaskSvg: _, ...plain } = node;
+  if (box.width < 0.5 || box.height < 0.5) return plain;
+  const [topLeft, topRight, bottomRight, bottomLeft] = read(round.split('/')[0]!, [Math.min(width, height), Math.min(width, height)]);
+  const even = Math.max(top, right, bottom, left) < 0.5 && Math.min(top, right, bottom, left) > -0.5;
+  if (even && !topLeft && !topRight && !bottomRight && !bottomLeft) return { ...plain, clipping: true };
+  const { rotation, blendMode, layoutPositioning, opacity, ...layer } = plain;
+  // A clip larger than the box only cuts what overflows it.
+  return {
+    ...layer, id: `${raw.id}-clip`, type: 'FRAME', x: round2(node.x + left), y: round2(node.y + top),
+    width: round2(box.width), height: round2(box.height), rotation, blendMode, layoutPositioning, opacity,
+    fills: [], strokes: [], effects: [], clipping: true, layoutMode: 'NONE',
+    primaryAxisSizingMode: 'FIXED', counterAxisSizingMode: 'FIXED', padding: { top: 0, right: 0, bottom: 0, left: 0 },
+    cornerRadius: { topLeft, topRight, bottomRight, bottomLeft },
+    typography: undefined, text: undefined, textRuns: undefined, svgMarkup: undefined, svgAssetId: undefined, imageAssetId: undefined,
+    metadata: wrapperMetadata(node), children: [{ ...layer, opacity: 1, x: round2(-left), y: round2(-top) }],
+  };
+}
+
+/**
+ * An SVG picture keeps its shape inside an `<img>` of other proportions, unlike
+ * a photo, which `fill` stretches. Widens its viewBox to those of the box.
+ */
+function svgForBox(markup: string, fit: string | undefined, width: number, height: number): string {
+  const tag = /<svg\b[^>]*>/i.exec(markup)?.[0] ?? '';
+  const [x = 0, y = 0, w, h] = (/\sviewBox\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? '').trim().split(/[\s,]+/).map(Number);
+  const align = /\spreserveAspectRatio\s*=\s*["']([^"']+)["']/i.exec(tag)?.[1] ?? 'xMidYMid meet';
+  if (!w || !h || !width || !height || (fit && fit !== 'fill' && fit !== 'contain') || !/^xMidYMid(\s+meet)?$/.test(align.trim())) return markup;
+  const scale = Math.min(width / w, height / h);
+  const wide = width / scale, high = height / scale;
+  if (Math.abs(wide - w) * scale < 1 && Math.abs(high - h) * scale < 1) return markup;
+  const box = [x - (wide - w) / 2, y - (high - h) / 2, wide, high].map(round2).join(' ');
+  return markup.replace(tag, tag.replace(/\s(viewBox|width|height)\s*=\s*(["'])[^"']*\2/gi, '')
+    .replace(/^<svg/i, `<svg viewBox="${box}" width="${round2(width)}" height="${round2(height)}"`));
+}
+
+/** Converts one element, with the crops and fades that apply to its layer as a whole. */
+function convertRawNode(...args: Parameters<typeof convertElement>): DesignNode | null {
+  const [raw, parentAbsX, parentAbsY, , , , isRoot] = args;
+  const converted = convertElement(...args);
+  const filter = parseColorFilter(raw.visual.filter);
+  const node = converted && filter ? filterLayerColors(converted, filter) : converted;
+  if (!node || isRoot) return node;
+  const x = round2(raw.geometry.x - parentAbsX), y = round2(raw.geometry.y - parentAbsY);
+  return withGradientMask(raw, withShapeClip(raw, withInsetClip(raw, node), x, y), x, y);
+}
+
+function convertElement(
   raw: RawElementNode,
   parentAbsX: number,
   parentAbsY: number,
@@ -209,7 +351,7 @@ function convertRawNode(
 
   // When CSS rotation or thin-strip skew inflated getBoundingClientRect()'s AABB on a leaf node
   // (e.g. a 2px-wide `skewX(-10deg)` hairline whose AABB exploded to 227px wide), restore its
-  // exact pre-transform local (width, height) and compute the Figma rotated top-left from AABB center!
+  // exact pre-transform local (width, height) around the same centre. Layers turn around their centre.
   if (
     !isRoot &&
     raw.children.length === 0 &&
@@ -222,11 +364,8 @@ function convertRawNode(
     const cy = relY + height / 2;
     finalWidth = round2(styles.localWidth);
     finalHeight = round2(styles.localHeight);
-    const rad = (styles.rotation * Math.PI) / 180;
-    const cos = Math.cos(rad);
-    const sin = Math.sin(rad);
-    relX = round2(cx - (finalWidth / 2) * cos + (finalHeight / 2) * sin);
-    relY = round2(cy - (finalWidth / 2) * sin - (finalHeight / 2) * cos);
+    relX = round2(cx - finalWidth / 2);
+    relY = round2(cy - finalHeight / 2);
   }
 
   const posMode = mapPositionMode(raw.geometry.position);
@@ -269,7 +408,15 @@ function convertRawNode(
         contentH = Math.max(1, round2(Math.min(glyphs.bottom, raw.geometry.y + height - padB) - glyphs.top));
       }
       const typography = options.extractTypography
-        ? mapTypography(raw.typography, { text: rich.text, boxHeight: contentH })
+        ? mapTypography({
+            ...raw.typography,
+            ...(rich.lines && {
+              measuredLineCount: rich.lines.length,
+              measuredLines: rich.lines.map(l => ({
+                start: l.start, width: round2(l.right - l.left), x: round2(l.left - raw.geometry.x - padL),
+              })),
+            }),
+          }, { text: rich.text, boxHeight: contentH })
         : undefined;
       const textEffects = [
         ...styles.effects,
@@ -308,7 +455,12 @@ function convertRawNode(
         constraints: { horizontal: 'MIN', vertical: 'MIN' },
         typography,
         text: rich.text,
-        textRuns: rich.runs,
+        textRuns: rich.runs.map((run, i) => {
+          const own = rich.gradientBoxes[i];
+          if (!own || !run.fills) return run;
+          const layer = { x: raw.geometry.x + padL, y: parentAbsY + textTop, width: contentW, height: contentH };
+          return { ...run, fills: run.fills.map(fill => gradientOnLayer(fill, own, layer)) };
+        }),
         children: [],
         metadata: {
           sourceTag: raw.tag,
@@ -363,8 +515,10 @@ function convertRawNode(
     const padR = !parentHasAutoLayout && !isSyntheticText ? Math.max(0, raw.geometry.padding.right || 0) : 0;
     const padT = !parentHasAutoLayout && !isSyntheticText ? Math.max(0, raw.geometry.padding.top || 0) : 0;
     const padB = !parentHasAutoLayout && !isSyntheticText ? Math.max(0, raw.geometry.padding.bottom || 0) : 0;
-    const textX = round2(relX + padL);
-    const textY = round2(relY + padT);
+    // Padding moves the text inside a turned box along the box's own sides.
+    const turned = padShift(styles.rotation, padL - padR, padT - padB);
+    const textX = round2(relX + padL + turned.x);
+    const textY = round2(relY + padT + turned.y);
     const textW = Math.max(1, round2(finalWidth - padL - padR));
     const textH = Math.max(1, round2(finalHeight - padT - padB));
     const typography = options.extractTypography
@@ -377,6 +531,37 @@ function convertRawNode(
         typography && (typography.isSingleLine || typography.expectedLineCount === 1 ||
           (typography.whiteSpace === 'nowrap' && !textContent.includes('\n')))) {
       typography.textAlignVertical = 'CENTER';
+    }
+    // A box can place its own text (`display: flex; align-items: center`).
+    // The text layer follows where the browser drew the glyphs.
+    let shiftX = 0, shiftY = 0;
+    const { measuredTextOffsetX: glyphX, measuredTextOffsetY: glyphY, measuredTextWidth: glyphW } = raw.typography;
+    if (typography && !isSyntheticText && !styles.rotation && !typography.textAlignVertical && glyphY !== undefined) {
+      const lineHeight = typography.lineHeightPx ?? typography.fontSize * 1.2;
+      const above = glyphY - top - raw.visual.borderTop.width;
+      const below = finalHeight - bottom - raw.visual.borderBottom.width - glyphY -
+        lineHeight * Math.max(1, raw.typography.measuredLineCount ?? 1);
+      if (above > 2 && Math.abs(above - below) <= 3) typography.textAlignVertical = 'CENTER';
+      else if (above > 2 && Math.abs(below) <= 3) typography.textAlignVertical = 'BOTTOM';
+      else if (above > 2 && below > 2 && !parentHasAutoLayout) shiftY = above;
+    }
+    if (typography && !isSyntheticText && !styles.rotation && typography.textAlignHorizontal === 'LEFT' &&
+        /flex|grid/.test(raw.layout.display) && glyphX !== undefined && glyphW && raw.typography.measuredLineCount === 1) {
+      const before = glyphX - raw.geometry.padding.left - raw.visual.borderLeft.width;
+      const after = finalWidth - raw.geometry.padding.right - raw.visual.borderRight.width - glyphX - glyphW;
+      if (before > 2 && Math.abs(before - after) <= 3) typography.textAlignHorizontal = 'CENTER';
+      else if (before > 2 && Math.abs(after) <= 3) typography.textAlignHorizontal = 'RIGHT';
+      else if (before > 2 && !parentHasAutoLayout) shiftX = before;
+    }
+    // `text-box: trim-both` and boxes lower than their line cut the line box:
+    // put the first line where the browser drew it.
+    const first = raw.typography.measuredLines?.[0];
+    if (typography && !styles.rotation && !parentHasAutoLayout && first?.top !== undefined && first.height) {
+      const lineHeight = typography.lineHeightPx ?? typography.fontSize * 1.2;
+      const spare = textH - shiftY - lineHeight * Math.max(1, raw.typography.measuredLineCount ?? 1);
+      const lead = typography.textAlignVertical === 'CENTER' ? spare / 2 : typography.textAlignVertical === 'BOTTOM' ? spare : 0;
+      const off = first.top + first.height / 2 - (parentAbsY + textY + shiftY + lead + lineHeight / 2);
+      if (Math.abs(off) > 1 && Math.abs(off) < lineHeight) shiftY += off;
     }
     // A scaled, non-wrapping label can intentionally paint beyond its CSS
     // block. Preserve the text range when the browser allows that overflow.
@@ -501,10 +686,10 @@ function convertRawNode(
       id: raw.id,
       type: 'TEXT',
       name,
-      x: textX,
-      y: textY,
-      width: expandLabel ? measuredWidth : textW,
-      height: textH,
+      x: round2(textX + shiftX),
+      y: round2(textY + shiftY),
+      width: expandLabel ? measuredWidth : Math.max(1, round2(textW - shiftX)),
+      height: Math.max(1, round2(shiftY < 0 ? textH : textH - shiftY)),
       ...(styles.rotation !== 0 ? { rotation: styles.rotation } : {}),
       ...(styles.blendMode !== 'PASS_THROUGH' ? { blendMode: styles.blendMode } : {}),
       reconstructionStrategy: strategy,
@@ -557,6 +742,8 @@ function convertRawNode(
       (resolvedAsset.status === 'inline-svg' || resolvedAsset.mimeType === 'image/svg+xml') &&
       resolvedAsset.svgMarkup
     ) {
+      const markup = /^(50% 50%|center.*|)$/.test(raw.media?.objectPosition ?? '')
+        ? svgForBox(resolvedAsset.svgMarkup, raw.media?.objectFit, finalWidth, finalHeight) : resolvedAsset.svgMarkup;
       return {
         id: raw.id,
         type: 'VECTOR',
@@ -581,8 +768,9 @@ function convertRawNode(
         padding: { top: 0, right: 0, bottom: 0, left: 0 },
         itemSpacing: 0,
         constraints: { horizontal: 'MIN', vertical: 'MIN' },
-        svgAssetId: assetId,
-        svgMarkup: sanitizeSvgMarkup(resolvedAsset.svgMarkup),
+        // The asset still has the proportions of its file.
+        ...(markup === resolvedAsset.svgMarkup ? { svgAssetId: assetId } : {}),
+        svgMarkup: sanitizeSvgMarkup(markup),
         children: [],
         metadata: {
           sourceTag: raw.tag,
@@ -852,7 +1040,9 @@ function convertRawNode(
 
     // CSS `clip-path` leaf shape (e.g. `polygon(0px 0px, 100% 0px, 50% 100%)` triangle/chevron/hexagon)
     // -> real editable Figma VECTOR shape with its solid/gradient fill!
-    if (options.includeSvgs && styles.parsedClipPath && !raw.backgroundAssetId) {
+    // A box without a paint has nothing to show: filling it drew a black shape.
+    if (options.includeSvgs && styles.parsedClipPath && !raw.backgroundAssetId &&
+        styles.fills.some(fill => fill.visible !== false && (fill.type !== 'SOLID' || (fill.opacity ?? 1) * fill.color.a > 0))) {
       return {
         id: raw.id,
         type: 'VECTOR',
@@ -990,6 +1180,8 @@ function convertRawNode(
   // Apply CSS stacking/z-index paint order for non-Auto-Layout containers
   if (!childAutoLayout) {
     orderedRawChildren = sortByVisualStackingOrder(orderedRawChildren, raw.layout.display);
+  } else {
+    orderedRawChildren = placeOverlays(orderedRawChildren, raw.layout.display, raw.children);
   }
 
   const convertedChildren: DesignNode[] = [...strips, ...(icon ? [icon] : [])];

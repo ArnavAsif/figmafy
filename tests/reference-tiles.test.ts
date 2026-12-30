@@ -23,6 +23,7 @@ it('skips covered embeds and restores pinned UI and player hit testing after a f
   vi.stubGlobal('chrome', { runtime: { sendMessage } });
   const hit = vi.fn().mockReturnValue(document.body);
   Object.defineProperty(document, 'elementFromPoint', { value: hit, configurable: true });
+  Object.defineProperty(document, 'elementsFromPoint', { value: () => [hit()], configurable: true });
   try {
     for (const visible of [false, true]) {
       if (visible) hit.mockReturnValue(player);
@@ -38,6 +39,7 @@ it('skips covered embeds and restores pinned UI and player hit testing after a f
     }
   } finally {
     Reflect.deleteProperty(document, 'elementFromPoint');
+    Reflect.deleteProperty(document, 'elementsFromPoint');
     player.remove();
     pinned.remove();
     vi.restoreAllMocks();

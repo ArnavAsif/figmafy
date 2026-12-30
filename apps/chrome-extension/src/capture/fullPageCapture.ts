@@ -1,8 +1,10 @@
-import type { CaptureOptions, CaptureWarning } from '@web2figma/shared-schema';
+import { deepQuery } from '../utils/deepQuery.js';
+import type { CaptureOptions, CaptureWarning, RawElementNode } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
 import { EXTENSION_IGNORE_ATTR } from './visibility.js';
 import { captureVisibleSurfaces } from './captureEmbeds.js';
-import { entersFromBelow, snapshotPinnedState, type PinnedSnapshot } from './captureState.js';
+import { prepareVideoFrames, setVideoFrame, showsFrames, videoFrame } from './videoFrames.js';
+import { entersFromBelow, peakOpacity, snapshotPinnedState, takesTurns, type PinnedSnapshot } from './captureState.js';
 import { recordScrollVars, type ScrollVarPose } from './scrollVars.js';
 import { recordScrollColors, type ScrollColors } from './scrollColors.js';
 
@@ -44,12 +46,49 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+/**
+ * Bars fixed to the bottom of the window (tab bars, ads, chat buttons) lie at
+ * the end of a full page, not across the content one window height down.
+ */
+export function moveBottomBars(root: RawElementNode, windowHeight: number, pageHeight: number): void {
+  const down = pageHeight - windowHeight;
+  if (down <= 0) return;
+  const shift = (node: RawElementNode) => {
+    node.geometry.y = Number((node.geometry.y + down).toFixed(2));
+    node.children.forEach(shift);
+  };
+  const visit = (node: RawElementNode) => {
+    const { top, bottom, height } = node.geometry;
+    if (node.geometry.position === 'fixed') {
+      if (height > 0 && top > windowHeight / 2 && top < windowHeight && windowHeight - bottom < top) shift(node);
+      return;
+    }
+    node.children.forEach(visit);
+  };
+  visit(root);
+}
+
+const UNLOCKED = 'data-figmafy-unlocked';
+
+/**
+ * A popup that opens on its own often freezes the page behind it by pinning
+ * the body (`position: fixed; top: -1500px`). Nothing scrolls then, and the
+ * sections below never load or appear. Lets go of it until the capture ends.
+ */
+export function unlockScroll(): boolean {
+  const { documentElement: page, body } = document;
+  if (!body || page.hasAttribute(UNLOCKED) || getComputedStyle(body).position !== 'fixed') return false;
+  page.setAttribute(UNLOCKED, '');
+  return true;
+}
+
 function scrollInstant(x: number, y: number): void {
   try {
     window.scrollTo({ left: x, top: y, behavior: 'instant' as ScrollBehavior });
   } catch {
     window.scrollTo(x, y);
   }
+  if (y > 0 && window.scrollY < 1 && unlockScroll()) window.scrollTo(x, y);
   try {
     window.dispatchEvent(new Event('scroll'));
   } catch {
@@ -96,6 +135,8 @@ async function settleStep(signal: AbortSignal, maxMs: number): Promise<void> {
       if (Date.now() - lastChange < quietMs) continue;
       const busy = (document.getAnimations?.() ?? []).some(anim => {
         if (anim.playState !== 'running') return false;
+        // One that follows the scroll position stays "running" while nothing moves.
+        if (typeof DocumentTimeline !== 'undefined' && anim.timeline && !(anim.timeline instanceof DocumentTimeline)) return false;
         const timing = anim.effect?.getComputedTiming?.();
         if (!timing || timing.iterations === Infinity || timing.activeDuration === Infinity) return false;
         return onScreen((anim.effect as KeyframeEffect | null)?.target);
@@ -153,10 +194,11 @@ async function wakeDelayedScripts(signal: AbortSignal, maxMs: number): Promise<v
 }
 
 /**
- * A covered capture window is hidden to the page: Chrome stops animation
- * frames and observers there, so the sweep would record half-loaded sections.
- * Ask the background to bring an MCP capture window to the front and wait
- * until the page is visible again. Returns false when it stays hidden.
+ * A covered window or a background tab is hidden to the page: Chrome stops
+ * animation frames and observers there, so the sweep would record half-loaded
+ * sections. Ask the background to keep the page rendering (or to bring an MCP
+ * capture window to the front) and wait until it is visible again. Returns
+ * false when it stays hidden.
  */
 export async function ensureVisible(signal: AbortSignal, maxMs = 5000): Promise<boolean> {
   if (document.visibilityState !== 'hidden') return true;
@@ -165,7 +207,7 @@ export async function ensureVisible(signal: AbortSignal, maxMs = 5000): Promise<
       await chrome.runtime.sendMessage({ type: 'SHOW_CAPTURE_WINDOW' });
     }
   } catch {
-    // Not an automation window, or the background is unavailable.
+    // The background is unavailable.
   }
   const start = Date.now();
   while (document.visibilityState === 'hidden' && Date.now() - start < maxMs) {
@@ -249,12 +291,35 @@ async function settleTopTransforms(signal: AbortSignal, scrollLinked: Iterable<H
   }
 }
 
+/**
+ * A video from another site that sends no CORS headers cannot be read, only
+ * seen: scroll to it and keep a picture of it from the tab.
+ */
+async function collectVideoFrames(machine: CaptureStateMachine) {
+  await prepareVideoFrames(machine.signal);
+  const unread = deepQuery<HTMLVideoElement>('video').filter(video => {
+    const r = video.getBoundingClientRect();
+    return !videoFrame(video) && showsFrames(video) && video.readyState >= 2 && r.width >= 100 && r.height >= 60 &&
+      r.right > 0 && r.left < window.innerWidth && getComputedStyle(video).visibility === 'visible';
+  }).slice(0, 6);
+  for (const video of unread) {
+    const r = video.getBoundingClientRect();
+    scrollInstant(0, window.scrollY + r.top + r.height / 2 - window.innerHeight / 2);
+    await sleep(300, machine.signal);
+    const playing = !video.paused;
+    if (playing) video.pause();
+    await captureVisibleSurfaces([video], setVideoFrame, true).catch(() => undefined);
+    if (playing) video.play().catch(() => undefined);
+    machine.throwIfCancelled();
+  }
+}
+
 // Lazy dashboards can mount after their scroll step and clear on exit.
 // Revisit up to four rows and keep the most detailed visible frame per
 // canvas. Score a thumbnail to avoid reading every full frame back to JS.
 async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: boolean) {
   const frames = new Map<HTMLCanvasElement, HTMLCanvasElement>();
-  const candidates = Array.from(document.querySelectorAll('canvas')).filter(el => {
+  const candidates = deepQuery<HTMLCanvasElement>('canvas').filter(el => {
     const r = el.getBoundingClientRect();
     return r.right > 0 && r.left < window.innerWidth && r.width >= 100 && r.height >= 60 &&
       getComputedStyle(el).visibility === 'visible';
@@ -266,8 +331,8 @@ async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: b
   const stride = thumbnail.width * 4;
   const ctx = thumbnail.getContext('2d', { willReadFrequently: true });
   if (!ctx) return frames;
-  let budget = 8_000_000; // At most 32 MB of cached RGBA pixels.
-  for (let row = 0; row < 4 && candidates.length && budget > 0; row++) {
+  let budget = 24_000_000; // At most 96 MB of cached RGBA pixels.
+  for (let row = 0; row < 10 && candidates.length && budget > 0; row++) {
     const first = candidates[0]!.getBoundingClientRect();
     const center = first.top + first.height / 2;
     const group = candidates.filter(el => {
@@ -280,8 +345,12 @@ async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: b
     const scores = new Map<HTMLCanvasElement, number>();
     const unreadable = new Set<HTMLCanvasElement>();
     let stable = 0;
-    for (let sample = 0; sample < 12; sample++) {
+    // Give the first rows time to finish drawing; many more would take too long.
+    for (let sample = row < 4 ? 0 : 5; sample < 12; sample++) {
       await sleep(300, machine.signal);
+      // WebGL artwork can be read only until the browser shows the frame, so
+      // read right after the page drew it, not from a timer.
+      await Promise.race([new Promise(resolve => requestAnimationFrame(resolve)), sleep(120, machine.signal)]);
       let changed = false;
       for (const el of group) {
         if (!el.isConnected || !el.width || !el.height || unreadable.has(el)) continue;
@@ -320,11 +389,13 @@ async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: b
         }
       }
       stable = changed ? 0 : stable + 1;
+      if (sample >= 6 && group.every(el => unreadable.has(el))) break;
       if (sample >= 8 && stable >= 3 && group.every(el => (scores.get(el) ?? 0) > 200)) break;
     }
     // WebGL can clear its drawing buffer after compositing. Read only visible
     // blank/unreadable canvases while the row is still centered on screen.
-    const missing = group.filter(el => !frames.has(el));
+    // Artwork that became unreadable part way was only read half drawn.
+    const missing = group.filter(el => !frames.has(el) || unreadable.has(el));
     if (canSampleTab && missing.length) {
       try {
         await captureVisibleSurfaces(missing, (el, snapshot) => {
@@ -341,6 +412,35 @@ async function collectCanvasFrames(machine: CaptureStateMachine, canSampleTab: b
   return frames;
 }
 
+/**
+ * Waits until the page's main thread has a moment to spare. While a heavy page
+ * is still starting up (2-3 frames a second), its observers and timers have
+ * not run yet: nothing changes on screen, which looks like a settled page.
+ * Returns the time spent, so that a page that is never idle has a limit.
+ */
+export async function waitForIdle(signal: AbortSignal, maxMs: number): Promise<number> {
+  if (maxMs <= 0 || typeof requestIdleCallback === 'undefined') return 0;
+  const start = performance.now();
+  await Promise.race([new Promise(resolve => requestIdleCallback(resolve)), sleep(maxMs, signal)]);
+  return performance.now() - start;
+}
+
+export interface SweepStep { y: number; from: number; to: number }
+
+/**
+ * Scroll positions left before the code or data they asked for had arrived.
+ * On a busy computer or a slow connection a section that loads its script on
+ * sight mounts only when it is on screen again (Stripe's product demos).
+ */
+export function unfinishedSteps(steps: SweepStep[], loads: Array<{ startTime: number; responseEnd: number; initiatorType: string; name: string }>): number[] {
+  const late = loads.filter(load => {
+    if (/^(script|link|other)$/.test(load.initiatorType)) return !/\.(png|jpe?g|webp|avif|gif|svg|woff2?|ttf|otf|mp4|webm)(\?|$)/i.test(load.name);
+    return /^(fetch|xmlhttprequest)$/.test(load.initiatorType) && load.name.startsWith(location.origin + '/');
+  });
+  return steps.filter(step => late.some(load => load.startTime >= step.from && load.startTime < step.to && load.responseEnd > step.to))
+    .map(step => step.y);
+}
+
 function injectInstantScrollOverride(): () => void {
   const styleEl = document.createElement('style');
   styleEl.id = 'web2figma-instant-scroll';
@@ -349,11 +449,18 @@ function injectInstantScrollOverride(): () => void {
     html, body {
       scroll-behavior: auto !important;
     }
+    html[${UNLOCKED}] body {
+      position: relative !important;
+      inset: auto !important;
+      height: auto !important;
+      overflow: visible !important;
+    }
   `;
   (document.head || document.documentElement).appendChild(styleEl);
   return () => {
     try {
       if (styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
+      document.documentElement.removeAttribute(UNLOCKED);
     } catch {
       // Best-effort cleanup
     }
@@ -473,22 +580,79 @@ function recordRevealedInViewport(
       'section, article, main > div, [class*="section"], [data-aos], [data-framer-appear-id], [style*="opacity"], [style*="transform"]',
     );
     for (const el of Array.from(candidates)) {
-      if (revealedSet.has(el)) continue;
+      const faded = Boolean(el.style.opacity);
+      if (revealedSet.has(el) && !faded) continue;
       const r = el.getBoundingClientRect();
       if (r.height < 4 || r.width < 4) continue;
       if (r.bottom < -40 || r.top > viewportH + 40) continue;
       const cs = window.getComputedStyle(el);
       if (cs.display === 'none' || cs.visibility === 'hidden') continue;
       const op = parseFloat(cs.opacity);
-      if (Number.isFinite(op) && op >= 0.8) {
-        revealedSet.add(el);
-        if (el.style.opacity && r.right > 0 && r.left < window.innerWidth) {
-          visibleTransforms.set(el, cs.transform);
-        }
+      // A fade tied to the scroll position may never be complete at one of our
+      // stops. Half way in is enough to know that it is meant to be seen.
+      if (faded && op >= 0.45 && op > (peakOpacity.get(el) ?? 0) && r.right > 0 && r.left < window.innerWidth) {
+        peakOpacity.set(el, op);
+        const sliding = /^matrix\(1, 0, 0, 1, /.test(cs.transform);
+        visibleTransforms.set(el, op < 0.8 && sliding ? 'none' : cs.transform);
       }
+      if (Number.isFinite(op) && op >= 0.8) revealedSet.add(el);
     }
   } catch {
     // Best-effort reveal tracking
+  }
+}
+
+/**
+ * Elements that wait invisibly for their turn. Some sites fade them out again
+ * as soon as they leave the window, by an attribute or a class, so being seen
+ * once in the window is what tells them from a closed menu.
+ */
+export function watchHidden(waiting: Set<HTMLElement>): void {
+  for (const el of Array.from(document.body?.querySelectorAll<HTMLElement>('*') ?? [])) {
+    if (waiting.size > 3000) return;
+    if (!waiting.has(el) && el.style && parseFloat(getComputedStyle(el).opacity) < 0.1) waiting.add(el);
+  }
+}
+
+/**
+ * Scroll stops that show each element still waiting in full. Some sites
+ * reveal a card only when all of it is in the window, which a sweep in large
+ * steps can miss.
+ */
+export function waitingStops(waiting: ReadonlySet<HTMLElement>, viewportH: number): number[] {
+  const centres: number[] = [];
+  for (const el of waiting) {
+    if (!el.isConnected || !(parseFloat(getComputedStyle(el).opacity) < 0.1)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 60 || r.height < 40 || r.height > viewportH || r.right < 1 || r.left > window.innerWidth - 1) continue;
+    // A card inside a hidden one shows together with it.
+    let outer = el.parentElement;
+    while (outer && !waiting.has(outer)) outer = outer.parentElement;
+    if (outer || el.closest('[aria-hidden="true"], [inert], [role="menu"], [role="dialog"]') ||
+        getComputedStyle(el).pointerEvents === 'none' || takesTurns(el)) continue;
+    let pinned: HTMLElement | null = el;
+    while (pinned && !/fixed|sticky/.test(getComputedStyle(pinned).position)) pinned = pinned.parentElement;
+    if (!pinned) centres.push(r.top + window.scrollY + r.height / 2);
+  }
+  const stops: number[] = [];
+  for (const centre of centres.sort((a, b) => a - b)) {
+    const y = Math.max(0, Math.round(centre - viewportH / 2));
+    if (!stops.length || y - stops[stops.length - 1]! > viewportH * 0.2) stops.push(y);
+  }
+  return stops.slice(0, 10);
+}
+
+export function recordArrived(waiting: Set<HTMLElement>, revealed: Set<HTMLElement>, viewportH: number): void {
+  for (const el of waiting) {
+    if (!el.isConnected) { waiting.delete(el); continue; }
+    const r = el.getBoundingClientRect();
+    if (r.width < 4 || r.height < 4 || r.bottom < 0 || r.top > viewportH || r.right < 0 || r.left > window.innerWidth) continue;
+    const style = getComputedStyle(el);
+    const arriving = parseFloat(style.opacity) >= 0.2 && typeof el.getAnimations === 'function' &&
+      el.getAnimations().some(a => a.playState === 'running');
+    if (!(parseFloat(style.opacity) >= 0.8 || arriving) || style.visibility !== 'visible' || style.position === 'fixed') continue;
+    waiting.delete(el);
+    if (!takesTurns(el)) revealed.add(el);
   }
 }
 
@@ -544,11 +708,13 @@ export async function prepareFullPageForCapture(
   const removeScrollOverride = injectInstantScrollOverride();
   const restoreLazyImages = promoteLazyImagesToEager();
   const revealedElements = new Set<HTMLElement>();
+  const waiting = new Set<HTMLElement>();
   const visibleTransforms = new Map<HTMLElement, string>();
   const scrollTransforms = new Map<HTMLElement, ScrollTransform>();
   const scrollVars = new Map<HTMLElement, ScrollVarPose>();
   const scrollColors = new Map() as ScrollColors;
   let stopWatchingVisibility: (() => void) | undefined;
+  let loadObserver: PerformanceObserver | undefined;
 
   try {
     document.documentElement.style.scrollBehavior = 'auto';
@@ -580,12 +746,17 @@ export async function prepareFullPageForCapture(
     scrollInstant(0, 0);
     await wakeDelayedScripts(machine.signal, Math.min(4000, options.scrollStepDelayMs * 20));
 
-    // Record initially visible hero elements at y = 0
+    // Record initially visible hero elements at y = 0, once a headline that
+    // slides into place on load has arrived (BrightAnts).
     scrollInstant(0, 0);
+    await waitForIdle(machine.signal, 4000);
+    await settleStep(machine.signal, Math.min(1500, options.scrollStepDelayMs * 8));
+    if (options.scrollStepDelayMs > 0) await settleTopTransforms(machine.signal);
     recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
     recordScrollTransforms(scrollTransforms, viewportH, false);
     recordScrollVars(scrollVars, viewportH);
     recordScrollColors(scrollColors, viewportH);
+    watchHidden(waiting);
     const pinned = snapshotPinnedState();
 
     // Only scroll if the page actually extends below the viewport
@@ -593,27 +764,50 @@ export async function prepareFullPageForCapture(
       let currentY = 0;
       let steps = 0;
       let lastKnownHeight = initialDims.height;
-
-      while (currentY < lastKnownHeight - viewportH && steps < options.maxScrollSteps) {
-        machine.throwIfCancelled();
-        steps += 1;
-        currentY = Math.min(lastKnownHeight - viewportH, currentY + stepPx);
-        scrollInstant(0, currentY);
-
-        const pct = 10 + Math.round((steps / Math.max(1, options.maxScrollSteps)) * 18);
-        machine.transition(
-          'SCROLLING_LAZY_LOAD',
-          Math.min(28, pct),
-          `Loading page sections (${steps}/${options.maxScrollSteps})...`,
-        );
-
-        await sleep(options.scrollStepDelayMs, machine.signal);
-        if (document.visibilityState === 'hidden' && !(await ensureVisible(machine.signal))) hiddenSeen = true;
+      const sweep: SweepStep[] = [];
+      const loads: PerformanceResourceTiming[] = [];
+      if (typeof PerformanceObserver !== 'undefined') {
+        try {
+          loadObserver = new PerformanceObserver(list => loads.push(...list.getEntries() as PerformanceResourceTiming[]));
+          loadObserver.observe({ type: 'resource' });
+        } catch {
+          // Resource timing is unavailable.
+        }
+      }
+      let idleBudget = 20_000;
+      const settle = async () => {
+        const waited = await waitForIdle(machine.signal, Math.min(4000, idleBudget));
+        idleBudget -= waited;
         await settleStep(machine.signal, Math.min(1500, options.scrollStepDelayMs * 8));
+      };
+      const record = () => {
+        recordArrived(waiting, revealedElements, viewportH);
+        watchHidden(waiting);
         recordRevealedInViewport(revealedElements, viewportH, visibleTransforms);
         recordScrollTransforms(scrollTransforms, viewportH, true);
         recordScrollVars(scrollVars, viewportH);
         recordScrollColors(scrollColors, viewportH);
+      };
+
+      while (currentY < lastKnownHeight - viewportH && steps < options.maxScrollSteps) {
+        machine.throwIfCancelled();
+        steps += 1;
+        const from = performance.now();
+        currentY = Math.min(lastKnownHeight - viewportH, currentY + stepPx);
+        scrollInstant(0, currentY);
+
+        const swept = Math.min(1, Math.max(currentY / Math.max(1, lastKnownHeight - viewportH), steps / Math.max(1, options.maxScrollSteps)));
+        machine.transition(
+          'SCROLLING_LAZY_LOAD',
+          10 + Math.round(swept * 16),
+          `Loading page sections (${Math.round(swept * 100)}%)...`,
+        );
+
+        await sleep(options.scrollStepDelayMs, machine.signal);
+        if (document.visibilityState === 'hidden' && !(await ensureVisible(machine.signal))) hiddenSeen = true;
+        await settle();
+        record();
+        sweep.push({ y: currentY, from, to: performance.now() });
 
         // Update height, but cap runaway infinite-scroll growth at 3x initial height or 45,000px
         const updated = getFullPageDimensions();
@@ -634,6 +828,24 @@ export async function prepareFullPageForCapture(
           code: 'SCROLL_LIMIT_REACHED',
           message: `Reached max scroll steps (${options.maxScrollSteps}); lazy content further down may not be loaded.`,
         });
+      }
+
+      for (const y of unfinishedSteps(sweep, loads).slice(0, 10)) {
+        machine.throwIfCancelled();
+        scrollInstant(0, y);
+        machine.transition('SCROLLING_LAZY_LOAD', 26, 'Loading late sections...');
+        await sleep(options.scrollStepDelayMs, machine.signal);
+        await settle();
+        record();
+      }
+
+      for (const y of waitingStops(waiting, viewportH)) {
+        machine.throwIfCancelled();
+        scrollInstant(0, y);
+        machine.transition('SCROLLING_LAZY_LOAD', 26, 'Loading late sections...');
+        await sleep(options.scrollStepDelayMs, machine.signal);
+        await settle();
+        record();
       }
 
       // Wait briefly for newly triggered images to decode (bounded at 900ms)
@@ -659,6 +871,10 @@ export async function prepareFullPageForCapture(
     if (!(await ensureVisible(machine.signal))) hiddenSeen = true;
     const canvasFrames = options.includeImages && options.animationMode === 'stable' && initialDims.height > viewportH + 40
       ? await collectCanvasFrames(machine, canSampleTab) : new Map<HTMLCanvasElement, HTMLCanvasElement>();
+
+    if (options.includeImages && options.captureVideoPosters !== false && canSampleTab && initialDims.height > viewportH + 40) {
+      await collectVideoFrames(machine);
+    }
 
     // CRITICAL FIX (Bidirectional ScrollTrigger / AOS / Framer Motion):
     // Lock animations & revealed elements BEFORE scrolling back to (0, 0) so scroll-back
@@ -695,6 +911,7 @@ export async function prepareFullPageForCapture(
     throw err;
   } finally {
     stopWatchingVisibility?.();
+    loadObserver?.disconnect();
     removeScrollOverride();
   }
 }

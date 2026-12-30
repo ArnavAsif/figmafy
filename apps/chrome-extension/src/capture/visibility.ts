@@ -27,6 +27,38 @@ export function isExtensionUiElement(el: Element): boolean {
   return Boolean(el.closest(`[${EXTENSION_IGNORE_ATTR}="true"]`));
 }
 
+/** Whether absolutely positioned content inside is placed, and so clipped, by this box. */
+function holdsPositioned(style: CSSStyleDeclaration): boolean {
+  const set = (value: string | undefined) => Boolean(value) && value !== 'none';
+  return (Boolean(style.position) && style.position !== 'static') || set(style.transform) || set(style.translate) ||
+    set(style.scale) || set(style.rotate) || set(style.perspective) || set(style.filter) || set(style.backdropFilter) ||
+    /paint|layout|strict|content/.test(style.contain ?? '') || /transform|perspective|filter/.test(style.willChange ?? '');
+}
+
+/**
+ * Whether an element or something in it is positioned by a box further out.
+ * A clipping parent that is not that box does not clip it: news sites give a
+ * picture a zero-height `overflow: hidden` figure and place the image over it.
+ */
+export function isPlacedOutside(el: Element, limit = { left: 200 }): boolean {
+  if (limit.left-- <= 0) return false;
+  const style = getComputedStyle(el);
+  if (style.display === 'none') return false;
+  if (style.position === 'absolute' || style.position === 'fixed') {
+    const rect = el.getBoundingClientRect();
+    return rect.width > 2 && rect.height > 2 && style.visibility !== 'hidden' && parseFloat(style.opacity || '1') > 0.001;
+  }
+  if (holdsPositioned(style)) return false;
+  return Array.from(el.children).some(child => isPlacedOutside(child, limit));
+}
+
+/** Whether a box that clips its overflow leaves some of its content unclipped. */
+export function paintsPastClip(el: Element, style: CSSStyleDeclaration): boolean {
+  if (!el.children.length || holdsPositioned(style)) return false;
+  if (!/hidden|clip|auto|scroll/.test(`${style.overflow} ${style.overflowX} ${style.overflowY}`)) return false;
+  return Array.from(el.children).some(child => isPlacedOutside(child));
+}
+
 /**
  * Determines whether a DOM element should be skipped as non-visible.
  */
@@ -70,7 +102,7 @@ export function isElementHidden(
     rect.height <= 1 &&
     (style.overflow === 'hidden' || style.overflowX === 'hidden' || style.overflowY === 'hidden')
   ) {
-    return true;
+    return !paintsPastClip(el, style);
   }
 
   // 4. `font-size: 0` hidden accessible text leaf
@@ -96,7 +128,7 @@ export function isElementHidden(
     (rect.width <= 2 && (tagLower === 'form' || isFormControl || (clipsX && Boolean(el.childNodes.length)))) ||
     (rect.height <= 2 && (isFormControl || (clipsY && Boolean(el.childNodes.length))))
   ) {
-    return true;
+    return !paintsPastClip(el, style);
   }
 
   // Skip broken invisible decorative <img> elements (complete=true, 0x0 natural size, empty alt, no lazy data-src)

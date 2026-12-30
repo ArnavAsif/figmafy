@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.8.24
+
+- Text keeps the website's font family with a real weight. Font files often carry the weight in their family name (Google's Poppins Medium is "Poppins Medium", its variable Figtree is "Figtree Light"), and Figma then listed "Inter Bold" or "Figtree Light" as a new, missing font. They are now Inter Bold, Poppins Medium and Figtree at each text's own weight, also for pages that name one CSS family per weight (`Inter-Bold`) and for hashed names (`__Inter_a1b2c3`). Styles are spelled as Figma lists them (Inter "Semi Bold", every other Google font "SemiBold"), and the weight is the one the browser draws.
+- Pasted text no longer comes out blank in a Figma file that already uses its font. Figma lays out pasted text only when it has to load the font, so Inter Light, Extra Bold and italics, and any font already in the file, were invisible until edited.
+- A weight that Figma's copy of a Google font lacks (Open Sans Medium, Space Grotesk and JetBrains Mono SemiBold, Sora Medium, Bebas Neue Bold) uses the closest one it has instead of showing as a missing font.
+- Emoji and symbols used as icons are pasted as pictures. They were empty boxes before.
+- Joined font names such as `SourceCodePro` become the Google font "Source Code Pro", and font files with their names wiped no longer leave an unreadable style name.
+- Desktop, laptop, tablet, mobile and custom widths are captured in a background tab laid out at exactly that width, also when it is wider than the screen. You can keep working in other tabs and apps: the page keeps rendering, so sections no longer come out empty. This uses Chrome's `debugger` permission, and Chrome shows a "started debugging" bar until the capture is done.
+- Switching to another tab during a normal capture no longer stalls it.
+- Progress stays visible after the popup closes: a percentage on the toolbar icon and a note on the page.
+- A finished capture is kept until you close Chrome, instead of being lost when Chrome stops the idle extension.
+- Cancel works when the popup was reopened on another tab, and a reopened popup shows an error instead of waiting forever.
+- A covered MCP capture window keeps rendering without taking the focus.
+- Bangla, Arabic, Hebrew, Japanese, Thai and other scripts stay visible after a paste, and so do symbols and emoji that no font covers.
+- Radial and conic gradients keep their centre, shape and size, slanted gradients run from corner to corner in any box, and Tailwind 4 gradients (`to top in oklab`) no longer come out upside down. Repeating patterns, gradient borders and gradient words are kept.
+- CSS masks with a gradient, `clip-path` shapes (also `shape()` and `calc()` corners), `clip: rect()` and rotated elements are drawn as the browser draws them. Icons cut out by a mask with an empty second layer (Framer) are no longer white squares.
+- Icons that an `<svg>` takes from a sprite, on the page or in another file, are no longer empty.
+- Sections and cards that appear only while they are on screen are captured, also when the site fades them out again above or below the window, or waits until the whole card is visible.
+- Layers follow the browser's paint order inside Auto Layout too, so a title over a full-size picture or video is no longer buried under it.
+- Links keep their underline in pasted text, with its own colour, also when a parent link draws it. A see-through underline kept for hover is left out. Text cut with "…" ends where the page cuts it.
+- Text sits on the page's baseline for every font (Arabic and Bangla ones stood 2 to 5 px low), footnote marks stay raised, `capitalize` is applied, and links set apart by a margin no longer close up.
+- CSS colour filters (`invert`, `brightness`, `grayscale`, ...) also repaint SVG logos, text and boxes; before, only photos had them. `clip-path: url(#id)` cuts its shape, and an SVG logo keeps its proportions in a wider `<img>`.
+- Videos and players inside web components (`<vimeo-video>`, `<mux-player>`) are captured, up to 20 embeds and 24 videos a page.
+- A popup that pins the page no longer stops the sections below from loading, and it stays on top of the page in Figma.
+- `::before` and `::after` in a flex box stand beside their neighbour (three-bar menu buttons became one line), an outline made with `box-shadow` on an empty button becomes a border, and the hidden value of a tick box is not written out.
+- A slider beside other content stays closed instead of running over the next column, and a slide whose picture never loaded is replaced by one that did.
+- Videos that the page may not read, and WebGL artwork further down a long page, are captured from the screen instead of being left empty.
+- Icons centred with `translate: -50% -50%` on `::before` and `::after` sit in the middle of their button.
+- The page frame clips what the browser hides past the edge, such as a scrolling logo strip.
+- Web fonts loaded from another site's stylesheet, sections driven by scroll timelines (held as they stand in the middle of the window), and late sections on a busy computer are captured.
+- Cards laid over a demo or picture stay on top when their wrapper has no height (Stripe), gradient borders made with an intersected mask are thin borders again instead of filled boxes, and `::before`/`::after` shrink with a scaled card (Shopify).
+
 ## 1.8.23
 
 - Background images keep their CSS size, position and tile size instead of stretching over the whole box.

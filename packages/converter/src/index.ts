@@ -1,5 +1,6 @@
 export * from './colorParser.js';
 export * from './clipPathMapper.js';
+export * from './colorFilter.js';
 export * from './styleMapper.js';
 export * from './typographyMapper.js';
 export * from './layoutMapper.js';
@@ -10,3 +11,4 @@ export * from './treeOptimizer.js';
 export * from './fidelityValidator.js';
 export * from './convertCaptureToDesign.js';
 export * from './carousels.js';
+export { gradientSize, isTiledGradient } from './backgroundLayers.js';

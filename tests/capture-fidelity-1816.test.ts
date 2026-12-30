@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mapTypography, sortByVisualStackingOrder } from '@web2figma/converter';
+import { mapTypography, placeOverlays, sortByVisualStackingOrder } from '@web2figma/converter';
 import type { RawElementNode } from '@web2figma/shared-schema';
 import { unionGeometry } from '../apps/chrome-extension/src/capture/domTraversal.js';
 
@@ -45,6 +45,52 @@ describe('1.8.16 capture fidelity', () => {
     // A painted wrapper stays in flow, so its background is not lifted over the layer.
     const painted = raw('painted', { bg: 'rgb(255, 255, 255)', children: layout.children });
     expect(sortByVisualStackingOrder([wave, painted]).map((n) => n.id)).toEqual(['painted', 'wave']);
+  });
+
+  it('keeps a header above a hero whose raised label lies further down (Stripe, 1.8.24)', () => {
+    const header = raw('header', { position: 'relative', zIndex: '2', width: 1440, height: 76 });
+    const hero = raw('hero', { y: 76, width: 1440, height: 685, children: [
+      raw('wave', { position: 'absolute', zIndex: '1', width: 1440, height: 761 }),
+      raw('label', { position: 'relative', zIndex: '2', y: 197, width: 1024, height: 21 }),
+    ] });
+    expect(sortByVisualStackingOrder([header, hero]).map((n) => n.id)).toEqual(['hero', 'header']);
+  });
+
+  it('keeps tab links above the highlight placed before their list (Al Jazeera, 1.8.24)', () => {
+    const highlight = raw('highlight', { position: 'absolute' });
+    const word = (id: string) => ({ ...raw(id), text: id }) as RawElementNode;
+    const list = raw('list', { display: 'flex', children: [raw('item', { children: [raw('link', { position: 'relative', children: [word('label')] })] })] });
+    expect(sortByVisualStackingOrder([highlight, list]).map((n) => n.id)).toEqual(['highlight', 'list']);
+    // Text of its own stays under the positioned sibling, and so does the wrapper.
+    const plain = raw('plain', { children: [word('text'), ...list.children] });
+    expect(sortByVisualStackingOrder([highlight, plain]).map((n) => n.id)).toEqual(['plain', 'highlight']);
+  });
+
+  it('paints a positioned picture over the plain one in the same grid cell (Tailwind, 1.8.24)', () => {
+    const picture = (id: string, geometry = {}) => ({ ...raw(id, geometry), media: { tagName: 'IMG' } }) as unknown as RawElementNode;
+    const light = raw('light', { children: [picture('light-img', { position: 'absolute' })] });
+    const dark = raw('dark', { children: [picture('dark-img')] });
+    const badge = raw('badge', { children: [picture('badge-img', { position: 'absolute' })] });
+    expect(sortByVisualStackingOrder([light, dark, badge], 'grid').map((n) => n.id)).toEqual(['dark', 'light', 'badge']);
+    expect(sortByVisualStackingOrder([badge, light], 'grid').map((n) => n.id)).toEqual(['badge', 'light']);
+  });
+
+  it('keeps a tile\'s raised words above the picture behind them, also in Auto Layout (Apple, 1.8.24)', () => {
+    const word = (id: string) => ({ ...raw(id), text: id }) as RawElementNode;
+    const link = raw('link', { position: 'absolute', zIndex: '3' });
+    const copy = raw('copy', { position: 'relative', display: 'flex', children: [
+      raw('title', { position: 'relative', zIndex: '2', children: [word('HomeView')] }), raw('buttons', { zIndex: '3', children: [word('Buy')] }),
+    ] });
+    const picture = raw('picture', { position: 'absolute', bg: 'rgb(0, 0, 0)' });
+    const order = ['picture', 'copy', 'link'];
+    expect(sortByVisualStackingOrder([link, copy, picture], 'flex').map((n) => n.id)).toEqual(order);
+    expect(placeOverlays([link, copy, picture], 'flex').map((n) => n.id)).toEqual(order);
+    // Flowing children keep their layout order whatever their z-index.
+    const front = raw('front', { position: 'relative', zIndex: '5' });
+    expect(placeOverlays([front, picture, copy], 'flex').map((n) => n.id)).toEqual(['picture', 'front', 'copy']);
+    // Words that are not raised stay under the picture.
+    const plain = raw('plain', { children: [word('text'), ...copy.children] });
+    expect(sortByVisualStackingOrder([plain, picture]).map((n) => n.id)).toEqual(['plain', 'picture']);
   });
 
   it('keeps the first-line offset of inline text that starts mid-line', () => {

@@ -272,7 +272,7 @@ describe('plugin-free Figma exports', () => {
     expect(text?.derivedTextData?.glyphs?.length).toBeGreaterThanOrEqual(value.length - 2);
   });
 
-  it('keeps a custom font editable without caching an unrelated Inter outline', async () => {
+  it('keeps a custom font editable and visible with Inter outlines until Figma has the font', async () => {
     const doc = capture();
     const label = doc.root.children[0]!;
     label.text = 'Hello';
@@ -282,7 +282,8 @@ describe('plugin-free Figma exports', () => {
     const text = decodeFigmaData(parseClipboardHtml(copy.html).fig).message.nodeChanges!.find(n => n.type === 'TEXT');
     expect(text?.fontName?.family).toBe('Wonder');
     expect(text?.textData?.styleOverrideTable?.[0]?.fontName?.family).toBe('GT Planar');
-    expect(text?.derivedTextData).toBeUndefined();
+    // Figma Desktop left such text blank without cached glyphs (1.8.24).
+    expect(text?.derivedTextData?.glyphs).toHaveLength(5);
   });
 
   it('prefers a named style and recognizes CSS aliases in the plugin font catalog', async () => {
@@ -356,19 +357,19 @@ describe('plugin-free Figma exports', () => {
       expect(file.rasterized + copy.rasterized + file.missing + copy.missing).toBe(0);
       const archive = parseFigBuffer(file.bytes.buffer);
       const paste = await parseFigmaClipboard(copy.html);
-      for (const [nodes, blobs, offset] of [
-        [archive.nodeChanges, archive.blobs, 0],
-        [paste!.nodes, paste!.blobs, 1],
+      for (const [nodes, blobs] of [
+        [archive.nodeChanges, archive.blobs],
+        [paste!.nodes, paste!.blobs],
       ] as const) {
         const vectors = nodes.filter((node) => node.type === 'VECTOR');
         expect(vectors).toHaveLength(3);
-        expect(vectors[0]?.vectorData).toMatchObject({ vectorNetworkBlob: offset });
-        const shape = decodeVectorNetworkBlob(blobs[offset]!);
+        const network = (i: number) => decodeVectorNetworkBlob(blobs[vectors[i]!.vectorData!.vectorNetworkBlob!]!);
+        const shape = network(0);
         expect(shape.regions[0]?.windingRule).toBe('EVENODD');
         expect(shape.regions[0]?.loops).toHaveLength(2);
         expect(shape.vertices[1]?.x).toBe(48);
         expect(vectors[1]).toMatchObject({ strokeWeight: 4, strokeCap: 'ROUND' });
-        const curve = decodeVectorNetworkBlob(blobs[offset + 2]!);
+        const curve = network(2);
         expect(curve.segments[0]?.tangentStart.y).toBeLessThan(0);
       }
       expect(editableShapes('<svg><path d="M0 0L5 5"/><image/></svg>', icon)).toBeNull();
@@ -386,7 +387,8 @@ describe('plugin-free Figma exports', () => {
     expect(readFigArchiveMeta(archive.metaJSON!).success).toBe(true);
     expect(archive.thumbnailPNG).toEqual(thumbnail.png);
     expect(archive.images).toEqual([[createHash('sha1').update(thumbnail.png).digest('hex'), thumbnail.png]]);
-    expect(archive.blobs).toHaveLength(0);
+    // Only the heading's glyph outlines; media is in the archive's files.
+    expect(archive.blobs.some(blob => Buffer.from(blob).equals(Buffer.from(thumbnail.png)))).toBe(false);
     const { graph } = materializeFigArchive(bytes.buffer);
     const [page] = graph.getPages();
     const [frame] = graph.getChildren(page!.id);
@@ -401,7 +403,7 @@ describe('plugin-free Figma exports', () => {
     const { html } = await figmaClipboard(capture());
     const parsed = await parseFigmaClipboard(html);
     expect(parsed?.meta.dataType).toBe('scene');
-    expect(parsed?.blobs).toEqual([thumbnail.png]);
+    expect(parsed?.blobs[0]).toEqual(thumbnail.png);
     const message = decodeFigmaData(parseClipboardHtml(html).fig).message;
     expect(message.pasteID).toBe(parsed?.meta.pasteID);
     expect(message.pasteFileKey).toBe(parsed?.meta.fileKey);
@@ -441,7 +443,6 @@ describe('plugin-free Figma exports', () => {
     const { html, missing } = await figmaClipboard(doc);
     expect(missing).toBe(1);
     const parsed = await parseFigmaClipboard(html);
-    expect(parsed?.blobs).toEqual([]);
     expect(parsed?.nodes.find((n) => n.name === 'one')?.fillPaints).toEqual([]);
   });
 });

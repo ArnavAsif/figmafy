@@ -90,6 +90,8 @@ export type Paint = SolidPaint | GradientPaint | ImagePaint;
 
 export interface Stroke {
   color: RGBA;
+  /** A gradient border. Replaces `color`. */
+  paint?: Paint;
   weight: number;
   /** Optional individual stroke weights when CSS borders differ per side */
   topWeight?: number;
@@ -140,6 +142,10 @@ export interface TypographyStyle {
   fontStyleName?: string;
   fontPostscript?: string;
   fontFaceId?: string;
+  /** Outlines traced from the browser's own drawing (scripts, accents, symbols), in fontOutlines. */
+  drawnFaceId?: string;
+  /** The page's font for non-Latin script characters, when Figma serves it. */
+  scriptFontFamily?: string;
   fontFallbacks: string[];
   fontSize: number;
   fontWeight: number;
@@ -151,9 +157,16 @@ export interface TypographyStyle {
   paragraphSpacingPx?: number;
   paragraphIndentPx?: number;
   textAlignHorizontal: 'LEFT' | 'CENTER' | 'RIGHT' | 'JUSTIFIED';
+  /** The paragraph's base direction, when it is right to left. */
+  direction?: 'RTL';
   textAlignVertical?: 'TOP' | 'CENTER' | 'BOTTOM';
   textTransform: 'ORIGINAL' | 'UPPER' | 'LOWER' | 'TITLE';
   textDecoration: 'NONE' | 'UNDERLINE' | 'STRIKETHROUGH';
+  /** Set when the line under the text has a colour or weight of its own. */
+  decorationColor?: RGBA;
+  decorationThicknessPx?: number;
+  /** Distance from the middle of a line down to the baseline, per px of font size. */
+  baselineRatio?: number;
   whiteSpace?: string;
   /** Expected number of lines as rendered in Chrome */
   expectedLineCount?: number;
@@ -176,6 +189,8 @@ export interface TextStyleRange {
   /** Optional range-specific fills (e.g. `background-clip: text` GRADIENT_LINEAR on an inline span) */
   fills?: Paint[];
   href?: string;
+  /** How far a superscript stands above the baseline (below it when negative). */
+  raisePx?: number;
 }
 
 export interface AutoLayoutHint {
@@ -252,6 +267,8 @@ export interface DesignNode {
   svgMarkup?: string;
   /** Optional sanitized SVG shape used as a Figma vector mask (`isMask = true`) for CSS `clip-path` */
   clipMaskSvg?: string;
+  /** The alpha of this layer masks the siblings painted after it. */
+  isMask?: boolean;
   children: DesignNode[];
   metadata?: NodeMetadata;
 }
@@ -375,7 +392,7 @@ export interface QualityReport {
 
 export interface Web2FigmaDocument {
   schemaVersion: string;
-  /** Only glyphs used by this capture, keyed by fontFaceId then character. */
+  /** Only glyphs used by this capture, keyed by fontFaceId or drawnFaceId, then character, cluster or word. An empty path is a colour emoji. */
   fontOutlines?: Record<string, Record<string, { path: string; advance: number }>>;
   metadata: CaptureMetadata;
   root: DesignNode;

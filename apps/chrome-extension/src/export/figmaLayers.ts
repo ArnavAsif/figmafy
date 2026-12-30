@@ -1,7 +1,7 @@
 import { createGlyphWriter, type TextReport } from './textGlyphs.js';
 import { withFigmaFonts, withScriptFonts } from './scriptFonts.js';
-import type { DesignNode, Paint, RGBA, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
-import type { ImageRefs } from './figmaImages.js';
+import { figmaStyleName, type DesignNode, type Paint, type RGBA, type TypographyStyle, type Web2FigmaDocument } from '@web2figma/shared-schema';
+import { symbolId, type ImageRefs } from './figmaImages.js';
 import type { SvgShape } from './figmaVectors.js';
 
 const identity = { m00: 1, m01: 0, m02: 0, m10: 0, m11: 1, m12: 0 };
@@ -47,21 +47,22 @@ function paints(fills: Paint[], refs: ImageRefs) {
   return result;
 }
 
-const weights = ['Thin', 'Extra Light', 'Light', 'Regular', 'Medium', 'Semi Bold', 'Bold', 'Extra Bold', 'Black'];
-
 function textStyle(t?: TypographyStyle) {
-  const weight = Math.min(9, Math.max(1, Math.round((t?.fontWeight ?? 400) / 100)));
-  let style = weights[weight - 1] ?? 'Regular';
-  if (t?.fontStyle === 'ITALIC') style = style === 'Regular' ? 'Italic' : style + ' Italic';
+  const italic = t?.fontStyle === 'ITALIC';
+  const style = figmaStyleName(t?.fontFamily || 'Inter', t?.fontWeight ?? 400, italic);
+  // The file's own face name only fits when Figma's copy has that weight.
+  const sameFace = t?.fontStyleName || style.replace(/ /g, '') === figmaStyleName('', t?.fontWeight ?? 400, italic).replace(/ /g, '');
   return {
     fontName: { family: clean(t?.fontFamily || 'Inter'), style: clean(t?.fontStyleName || style),
-      postscript: clean(t?.fontPostscript || '') },
+      postscript: clean(sameFace && t?.fontPostscript || '') },
     fontSize: t?.fontSize ?? 16,
     lineHeight: t?.lineHeightPx ? { value: t.lineHeightPx, units: 'PIXELS' }
       : t?.lineHeightPercent ? { value: t.lineHeightPercent / 100, units: 'RAW' }
       : { value: 100, units: 'PERCENT' },
     letterSpacing: { value: t?.letterSpacingPx ?? 0, units: 'PIXELS' },
     textDecoration: t?.textDecoration ?? 'NONE',
+    ...(t?.decorationColor && { textDecorationFillPaints: [solid(t.decorationColor)] }),
+    ...(t?.decorationThicknessPx && { textDecorationThickness: { value: t.decorationThicknessPx, units: 'PIXELS' } }),
     textCase: t?.textTransform ?? 'ORIGINAL',
   };
 }
@@ -122,7 +123,7 @@ function borderFields(node: DesignNode) {
       rectangleBottomLeftCornerRadius: bottomLeft, rectangleBottomRightCornerRadius: bottomRight,
     }),
     ...(s && {
-      strokePaints: node.strokes.map((stroke) => solid(stroke.color)),
+      strokePaints: node.strokes.flatMap((stroke) => stroke.paint ? paints([stroke.paint], new Map()) : [solid(stroke.color)]),
       strokeWeight: s.weight, strokeAlign: s.align, dashPattern: s.dashPattern ?? [],
       ...([s.topWeight, s.rightWeight, s.bottomWeight, s.leftWeight].some((v) => v !== undefined) && {
         borderStrokeWeightsIndependent: true,
@@ -141,6 +142,11 @@ function transform(node: DesignNode) {
     m00: c, m01: -s, m02: node.x + ((1 - c) * node.width + s * node.height) / 2,
     m10: s, m11: c, m12: node.y + ((1 - c) * node.height - s * node.width) / 2,
   };
+}
+
+/** An emoji used as an icon: as text it would be an empty box until edited in Figma. */
+function symbolImage(node: DesignNode): DesignNode {
+  return { ...node, type: 'IMAGE', fills: [{ type: 'IMAGE', imageAssetId: symbolId(node), scaleMode: 'FILL', visible: true }] };
 }
 
 export function figmaLayers(
@@ -164,8 +170,10 @@ export function figmaLayers(
   ];
   function append(source: DesignNode, parent: typeof pageId, index: number) {
     // Complex scripts need Figma's shaper and a font it has (see scriptFonts).
-    let node = source.type === 'TEXT' ? withScriptFonts(source) : source;
-    let cachedText = node.type === 'TEXT' ? derivedText(node, textStyle) : undefined;
+    let node = source.type === 'TEXT' && refs.has(symbolId(source)) ? symbolImage(source)
+      : source.type === 'TEXT' ? withScriptFonts(source, true) : source;
+    let cachedText = node.type === 'TEXT' ? derivedText(node, textStyle, source) : undefined;
+    if (node.type === 'TEXT' && !cachedText) node = withScriptFonts(source);
     // Without cached glyphs, text in a font Figma may lack would be invisible.
     if (node.type === 'TEXT' && !cachedText) node = withFigmaFonts(node);
     const guid = source === root ? rootId : { sessionID: 1, localID: nodeChanges.length - 2 };
@@ -201,6 +209,7 @@ export function figmaLayers(
       effects: node.effects.map((fx) => ({
         ...fx, type: fx.type === 'LAYER_BLUR' ? 'FOREGROUND_BLUR' : fx.type, blendMode: 'NORMAL',
       })),
+      ...(node.isMask && { mask: true, maskType: 'ALPHA' }),
       ...(type === 'FRAME' && { frameMaskDisabled: !node.clipping, containerSupportsFillStrokeAndCorners: true, ...layoutFields(node) }),
       ...(node.layoutPositioning === 'ABSOLUTE' && { stackPositioning: 'ABSOLUTE' }),
       ...(type === 'TEXT' && textFields(node, refs)),

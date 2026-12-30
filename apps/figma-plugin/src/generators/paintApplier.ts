@@ -92,7 +92,7 @@ function computeCoverCropTransform(
 
 export function buildFigmaPaints(
   schemaPaints: SchemaPaint[],
-  imageStore: FigmaImageStore,
+  imageStore?: FigmaImageStore,
   nodeWidth?: number,
   nodeHeight?: number,
 ): Paint[] {
@@ -133,7 +133,7 @@ export function buildFigmaPaints(
         visible: true,
       });
     } else if (p.type === 'IMAGE') {
-      const hash = imageStore.getOrCreateImageHash(p.imageAssetId);
+      const hash = imageStore?.getOrCreateImageHash(p.imageAssetId);
       if (!hash) continue;
 
       if (
@@ -187,9 +187,10 @@ export function applyStrokes(
   if (!first) return;
 
   const alpha = clamp01(first.color.a);
-  if (alpha <= 0.001) return;
+  if (alpha <= 0.001 && !first.paint) return;
 
-  node.strokes = [
+  const gradients = strokes.flatMap((stroke) => stroke.paint && stroke.paint.type !== 'IMAGE' ? [stroke.paint] : []);
+  node.strokes = gradients.length ? buildFigmaPaints(gradients) : [
     {
       type: 'SOLID',
       color: toFigmaRGB(first.color),

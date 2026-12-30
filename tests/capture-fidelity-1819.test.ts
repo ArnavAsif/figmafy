@@ -254,6 +254,7 @@ describe('1.8.20 hover pseudo-elements', () => {
     expect(pseudoPaint(style('none'))).toMatchObject({ hidden: false, sx: 1, sy: 1, tx: 0, ty: 0 });
     expect(pseudoPaint(style('matrix(0.5, 0, 0, 1, -4, 2)', { transformOrigin: '50px 1px' })))
       .toMatchObject({ hidden: false, sx: 0.5, sy: 1, tx: -4, ty: 2, ox: 50, turned: false });
+    expect(pseudoPaint(style('none', { translate: '-50% -50%' }))).toMatchObject({ hidden: false, shareX: -0.5, shareY: -0.5 });
     expect(pseudoPaint(style('matrix(0.7071, 0.7071, -0.7071, 0.7071, 0, 0)'))).toMatchObject({ hidden: false, turned: true });
   });
 });

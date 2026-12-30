@@ -1,3 +1,4 @@
+import { deepQuery } from '../utils/deepQuery.js';
 /**
  * Frames of videos whose pixels the page cannot read.
  *
@@ -7,11 +8,16 @@
  * moment, gives a readable frame.
  */
 const frames = new WeakMap<HTMLVideoElement, string>();
-const MAX_VIDEOS = 8;
+const MAX_VIDEOS = 24;
 const MAX_SIDE = 1920;
 
 export function videoFrame(video: HTMLVideoElement): string | undefined {
   return frames.get(video);
+}
+
+/** Keeps a picture of a video that cannot be read any other way. */
+export function setVideoFrame(video: HTMLVideoElement, canvas: HTMLCanvasElement): void {
+  frames.set(video, canvas.toDataURL('image/jpeg', 0.92));
 }
 
 type FrameRead = { url?: string; tainted?: boolean };
@@ -139,13 +145,13 @@ async function settleFrame(video: HTMLVideoElement, signal: AbortSignal, timeout
   read = readFrame(video);
   if (playing) video.play().catch(() => undefined);
   if (read.url) return read.url;
-  return copyFrame(video, signal, Math.max(500, left()));
+  return copyFrame(video, signal, Math.max(3000, left()));
 }
 
 /** Reads a still, sharp frame for every visible video that shows its frames. */
 export async function prepareVideoFrames(signal: AbortSignal, timeoutMs = 4000): Promise<number> {
   const pending: Promise<void>[] = [];
-  for (const video of Array.from(document.querySelectorAll('video'))) {
+  for (const video of deepQuery<HTMLVideoElement>('video')) {
     if (pending.length >= MAX_VIDEOS) break;
     if (frames.has(video) || !showsFrames(video)) continue;
     const rect = video.getBoundingClientRect();

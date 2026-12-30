@@ -1,4 +1,5 @@
 import { splitFontFamilies } from '@web2figma/converter';
+import { legacyClip, readGradientMask } from './cssMask.js';
 import type {
   BoxSides,
   RawBorderRadius,
@@ -120,7 +121,11 @@ export function extractGeometry(
     transform !== 'none' || (Boolean(style.rotate) && style.rotate !== 'none') ||
     (Boolean(style.filter) && style.filter !== 'none') ||
     (Boolean(style.mixBlendMode) && style.mixBlendMode !== 'normal') ||
-    style.isolation === 'isolate';
+    pos === 'fixed' || pos === 'sticky' || style.isolation === 'isolate' ||
+    ['clip-path', 'mask-image', 'backdrop-filter', 'translate', 'scale', 'perspective']
+      .some(name => !/^(none)?$/.test(style.getPropertyValue?.(name) ?? '')) ||
+    /\b(transform|opacity|filter|translate|scale|rotate|perspective)\b/.test(style.willChange ?? '') ||
+    /\b(paint|layout|strict|content)\b/.test(style.contain ?? '');
 
   return {
     x: Number((rect.left + scrollX).toFixed(2)),
@@ -164,6 +169,55 @@ export function extractGeometry(
   };
 }
 
+/** `start` and `end` are the right and left edge in right-to-left text. */
+function physicalAlign(style: CSSStyleDeclaration): string {
+  const align = style.textAlign || 'start';
+  if (style.direction !== 'rtl') return align === 'start' ? 'left' : align;
+  return align === 'start' ? 'right' : align === 'end' ? 'left' : align;
+}
+
+const baselines = new Map<string, number | undefined>();
+let ruler: CanvasRenderingContext2D | null | undefined;
+
+/**
+ * How far below the middle of its line a font puts the baseline, per px of font
+ * size. About 0.36 for Latin fonts; Arabic and Bangla ones differ a lot.
+ */
+function baselineRatio(style: CSSStyleDeclaration): number | undefined {
+  const font = `${style.fontStyle === 'italic' ? 'italic ' : ''}${style.fontWeight || 400} 100px ${style.fontFamily || 'sans-serif'}`;
+  if (baselines.has(font)) return baselines.get(font);
+  if (typeof OffscreenCanvas === 'undefined') return undefined;
+  let ratio: number | undefined;
+  try {
+    ruler ??= document.createElement('canvas').getContext('2d');
+    if (ruler) {
+      ruler.font = font;
+      const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = ruler.measureText('x');
+      const value = (up - down) / 200;
+      if (value > 0.05 && value < 0.8) ratio = Number(value.toFixed(3));
+    }
+  } catch {
+    // No canvas text here.
+  }
+  baselines.set(font, ratio);
+  return ratio;
+}
+
+/** An underline drawn by a parent, which its children's own style does not mention. */
+export function inheritedDecoration(el: Element, styleOf: (el: Element) => CSSStyleDeclaration) {
+  let own = styleOf(el);
+  for (let parent = el.parentElement, i = 0; parent && i < 12; parent = parent.parentElement, i++) {
+    // Decorations stop at boxes that are laid out on their own.
+    if (/^inline-/.test(own.display) || /^(absolute|fixed)$/.test(own.position) || !/^(none|)$/.test(own.cssFloat ?? '')) return undefined;
+    own = styleOf(parent);
+    if (/underline|line-through/.test(own.textDecorationLine ?? '')) {
+      return { textDecoration: own.textDecorationLine, textDecorationColor: own.textDecorationColor || undefined,
+        textDecorationThickness: own.getPropertyValue('text-decoration-thickness') || undefined };
+    }
+  }
+  return undefined;
+}
+
 export function extractTypography(
   style: CSSStyleDeclaration,
   detectedFonts: Set<string>,
@@ -196,11 +250,13 @@ export function extractTypography(
     wordSpacing: style.wordSpacing || 'normal',
     textIndent: style.textIndent || '0px',
     verticalAlign: style.verticalAlign || 'baseline',
-    textAlign: style.textAlign || 'left',
+    textAlign: physicalAlign(style),
+    ...(style.direction === 'rtl' && { direction: 'rtl' as const }),
     textTransform: style.textTransform || 'none',
     textDecoration: style.textDecorationLine || style.textDecoration || 'none',
     textDecorationColor: style.textDecorationColor || style.getPropertyValue('text-decoration-color') || undefined,
     textDecorationThickness: style.getPropertyValue('text-decoration-thickness') || undefined,
+    baselineRatio: baselineRatio(style),
     textUnderlineOffset: style.getPropertyValue('text-underline-offset') || undefined,
     textShadow: style.textShadow || 'none',
     fontVariationSettings: style.fontVariationSettings || 'normal',
@@ -257,7 +313,8 @@ export function extractVisualStyles(
       style.getPropertyValue('backdrop-filter') ||
       style.getPropertyValue('-webkit-backdrop-filter') ||
       'none',
-    clipPath: style.clipPath || 'none',
+    clipPath: style.clipPath && style.clipPath !== 'none' ? style.clipPath : legacyClip(style, rect) ?? 'none',
+    ...readGradientMask(style),
   };
 }
 

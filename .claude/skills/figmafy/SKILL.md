@@ -88,15 +88,11 @@ For every frame:
 - Look at the whole page in Figma: full control, `shift+1` (zoom to fit), zoom/screenshot each
   frame. Check for:
   - **empty sections** (scroll-reveal content that did not appear);
-  - **marquees / auto-scrolling sliders** (logo strips, project carousels): the capture freezes them
-    mid-animation, so the row ends up shifted outside its section (section looks empty) or sticks
-    out of the frame. Fix in Figma: `ctrl+f` → search `Marquee` (or select the row) → on each
-    `Marquee Track` set **X = 0**, on each `Marquee Wrapper` turn **Clip content** on. Keep
-    **every** card/logo layer in the track (the site's duplicate set too): never delete or hide
-    any of them; the user needs all cards, only their position gets fixed. Check desktop
-    and mobile frames of every page that has one (BrightAnts: Home logo strip, Services
-    "A Glimpse of What's Possible" project slider);
-  - anything wider than its frame (content not clipped): select all frames, turn **Clip content** on.
+  - **marquees / auto-scrolling sliders** (logo strips, project carousels): since 1.8.24 the frame
+    clips them where the page does and they start at their first card. If one still sits outside
+    its section, set **X = 0** on its `Marquee Track` and turn **Clip content** on for the
+    `Marquee Wrapper`. Keep **every** card/logo layer in the track: never delete or hide any;
+  - anything wider than its frame: select the frame, turn **Clip content** on (on by default since 1.8.24).
 - **Compare every section with the live site in the browser, desktop and mobile, section by
   section.** A quick look at the whole frame is not enough: the user finds the small things.
   Known capture artifacts and their fixes:

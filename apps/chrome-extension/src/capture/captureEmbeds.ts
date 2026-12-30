@@ -1,13 +1,30 @@
+import { withoutStatus } from '../content/statusPill.js';
+import { pageElement } from '../utils/deepQuery.js';
 import { ensureVisible } from './fullPageCapture.js';
 import { parseDataUri, type AssetRegistry } from '@web2figma/asset-manager';
 import type { RawElementNode } from '@web2figma/shared-schema';
 import type { CaptureStateMachine } from './stateMachine.js';
 
-type Surface = HTMLIFrameElement | HTMLCanvasElement | SVGSVGElement;
+type Surface = HTMLIFrameElement | HTMLCanvasElement | HTMLVideoElement | SVGSVGElement;
 
-function exposed(frame: Surface, rect: DOMRect) {
-  if (!frame.isConnected || rect.top < 0 || rect.bottom > window.innerHeight ||
-      rect.left < -rect.width * 0.02 || rect.right > window.innerWidth + rect.width * 0.02) return false;
+/**
+ * The part of a surface in the window, when nobody can scroll to the rest: a
+ * backdrop that runs past the side of the page (Stripe's wave) or past its
+ * top or end. Null while scrolling would show more of it.
+ */
+export function shownPart(rect: DOMRect): DOMRect | null {
+  const page = document.documentElement;
+  if (rect.top < 0 && window.scrollY > 1) return null;
+  if (rect.bottom > window.innerHeight && window.scrollY + window.innerHeight < page.scrollHeight - 2) return null;
+  const left = Math.max(0, rect.left), top = Math.max(0, rect.top);
+  const width = Math.min(window.innerWidth, rect.right) - left, height = Math.min(window.innerHeight, rect.bottom) - top;
+  return width >= 1 && height >= 1 ? new DOMRect(left, top, width, height) : null;
+}
+
+function exposed(frame: Surface, box: DOMRect) {
+  const rect = frame.isConnected ? shownPart(box) : null;
+  if (!rect) return false;
+  const shown = pageElement(frame);
   // Background videos often disable hit testing. Override only during this
   // synchronous check so the player never receives user input as a side effect.
   const old = frame.style.pointerEvents;
@@ -17,7 +34,7 @@ function exposed(frame: Surface, rect: DOMRect) {
     for (const x of [0.1, 0.5, 0.9]) {
       for (const y of [0.1, 0.5, 0.9]) {
         const hit = document.elementFromPoint(rect.left + rect.width * x, rect.top + rect.height * y);
-        if (hit !== frame && !(frame instanceof SVGSVGElement && hit && frame.contains(hit))) return false;
+        if (hit !== shown && !(frame instanceof SVGSVGElement && hit && frame.contains(hit))) return false;
       }
     }
     return true;
@@ -32,16 +49,30 @@ function exposed(frame: Surface, rect: DOMRect) {
  * layers, so they must not also be baked into the surface's picture.
  */
 function uncover(surface: Surface): () => void {
-  const rect = surface.getBoundingClientRect();
+  const rect = shownPart(surface.getBoundingClientRect());
+  if (!rect) return () => {};
+  const shown = pageElement(surface);
   const covering = new Set<Element>();
-  for (const x of [0.1, 0.5, 0.9]) {
-    for (const y of [0.1, 0.5, 0.9]) {
-      const stack = document.elementsFromPoint(rect.left + rect.width * x, rect.top + rect.height * y);
-      for (const hit of stack) {
-        if (hit === surface || surface.contains(hit)) break;
-        if (!hit.contains(surface)) covering.add(hit);
+  // Text often ignores the pointer. Make it count for this synchronous check.
+  const hittable = document.createElement('style');
+  hittable.textContent = '* { pointer-events: auto !important; }';
+  document.documentElement.append(hittable);
+  try {
+    // Close enough together that no line of text slips through.
+    const columns = Math.min(48, Math.ceil(rect.width / 24)), rows = Math.min(64, Math.ceil(rect.height / 12));
+    for (let column = 0; column < columns; column++) {
+      for (let row = 0; row < rows; row++) {
+        const stack = document.elementsFromPoint(rect.left + rect.width * (column + 0.5) / columns, rect.top + rect.height * (row + 0.5) / rows);
+        // Outside the surface's own clip nothing tells what lies above it.
+        if (!stack.includes(shown)) continue;
+        for (const hit of stack) {
+          if (hit === shown || shown.contains(hit)) break;
+          if (!hit.contains(shown)) covering.add(hit);
+        }
       }
     }
+  } finally {
+    hittable.remove();
   }
   const hidden = new Set<HTMLElement | SVGElement>();
   for (const el of covering) {
@@ -78,7 +109,9 @@ export async function captureVisibleSurfaces<T extends Surface>(elements: T[],
     await nextFrame();
     return await captureFrame(elements, save);
   } finally {
-    restores.forEach(restore => restore());
+    // Two surfaces can share what covers them. The last one saw it already
+    // hidden, so only the reverse order brings the original back.
+    restores.reverse().forEach(restore => restore());
   }
 }
 
@@ -88,7 +121,7 @@ async function captureFrame<T extends Surface>(elements: T[],
     .filter(({ element, rect }) => rect.width > 0 && rect.height > 0 && exposed(element, rect));
   if (!visible.length) return;
   const { innerWidth, innerHeight } = window;
-  const result = await chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_FRAME' });
+  const result = await withoutStatus(() => chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_FRAME' }));
   if (!result?.frame || innerWidth !== window.innerWidth || innerHeight !== window.innerHeight) return;
   const data = parseDataUri(result.frame);
   if (!data) return;
@@ -107,14 +140,19 @@ async function captureFrame<T extends Surface>(elements: T[],
       canvas.height = Math.max(1, Math.round(rect.height * sy * scale));
       const ctx = canvas.getContext('2d');
       if (!ctx) continue;
-      ctx.drawImage(bitmap, rect.left * sx, rect.top * sy, rect.width * sx, rect.height * sy,
-        0, 0, canvas.width, canvas.height);
+      const part = shownPart(rect);
+      if (!part) continue;
+      ctx.drawImage(bitmap, part.left * sx, part.top * sy, part.width * sx, part.height * sy,
+        (part.left - rect.left) * sx * scale, (part.top - rect.top) * sy * scale,
+        part.width * sx * scale, part.height * sy * scale);
       save(element, canvas);
     }
   } finally {
     bitmap.close();
   }
 }
+
+const MAX_EMBEDS = 20;
 
 // Keep the surrounding design editable. For a cross-origin player or widget,
 // use only its visible pixels from the background's active-tab-checked capture.
@@ -126,10 +164,14 @@ export async function captureEmbeds(embeds: Map<HTMLIFrameElement | SVGSVGElemen
   // A covered window gives no pixels to read.
   if (document.visibilityState === 'hidden') await ensureVisible(machine.signal).catch(() => false);
   try {
-    for (const [frame, node] of [...embeds].slice(0, 6)) {
+    let left = MAX_EMBEDS;
+    for (const [frame, node] of embeds) {
       machine.throwIfCancelled();
       const { width, height } = node.geometry;
+      const place = frame.getBoundingClientRect();
+      if (place.right <= 0 || place.left >= window.innerWidth) continue;
       if (height > window.innerHeight || width > window.innerWidth * 1.02) continue;
+      if (left-- <= 0) break;
       const restore: Array<() => void> = [];
       try {
         const initial = frame.getBoundingClientRect();
@@ -139,7 +181,7 @@ export async function captureEmbeds(embeds: Map<HTMLIFrameElement | SVGSVGElemen
         // Pinned controls already have their own layers. Keep them out of the crop.
         const target = frame.getBoundingClientRect();
         const pinned = Array.from(document.querySelectorAll<HTMLElement>('body *')).filter(el => {
-          if (!(el instanceof HTMLElement) || el.contains(frame)) return false;
+          if (!(el instanceof HTMLElement) || el.contains(pageElement(frame))) return false;
           const position = getComputedStyle(el).position;
           if (position !== 'fixed' && position !== 'sticky') return false;
           const box = el.getBoundingClientRect();
@@ -169,7 +211,7 @@ export async function captureEmbeds(embeds: Map<HTMLIFrameElement | SVGSVGElemen
           node.media = { kind: 'canvas', assetId: asset.id,
             alt: (frame instanceof HTMLIFrameElement ? frame.title : frame.getAttribute('aria-label')) || 'Embedded content' };
           captured++;
-        });
+        }, true);
       } catch {
         machine.throwIfCancelled();
         // Leave this frame counted as unsupported when tab capture is unavailable.

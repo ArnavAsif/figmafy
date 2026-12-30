@@ -49,6 +49,25 @@ export async function captureThumbnailSafe(windowId?: number): Promise<string | 
   }
 }
 
+/**
+ * Waits for a tab that started on about:blank to load its page. A page that
+ * never finishes loading (a stalled tracker) is captured as it is.
+ */
+export async function waitForPageLoad(tabId: number, timeoutMs = 30000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const tab = await chrome.tabs.get(tabId);
+    const opened = !!tab.url && tab.url !== 'about:blank';
+    if (opened && tab.status === 'complete') break;
+    if (Date.now() >= deadline) {
+      if (opened) break;
+      throw new Error('The page did not open in time.');
+    }
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  await new Promise(resolve => setTimeout(resolve, 500));
+}
+
 export async function waitForTabComplete(tabId: number, timeoutMs = 15000): Promise<void> {
   // A fast tab can finish between tabs.get and registering onUpdated.
   // Checking the tab also stops the wait promptly when its window closes.

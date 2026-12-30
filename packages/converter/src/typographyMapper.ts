@@ -1,4 +1,4 @@
-import type { RawTypography, TypographyStyle } from '@web2figma/shared-schema';
+import type { RawTypography, RGBA, TypographyStyle } from '@web2figma/shared-schema';
 import { parseCssColor } from './colorParser.js';
 
 const GENERIC_FAMILIES = new Set([
@@ -122,6 +122,22 @@ function mapTextAlign(rawAlign: string): 'LEFT' | 'CENTER' | 'RIGHT' | 'JUSTIFIE
     default:
       return 'LEFT';
   }
+}
+
+/** The line under or through the text, with its own colour and weight when it has them. */
+function decoration(raw: RawTypography, text: RGBA, fontSize: number) {
+  const textDecoration = mapTextDecoration(raw.textDecoration);
+  const line = textDecoration === 'NONE' ? null : parseCssColor(raw.textDecorationColor);
+  // Links often keep a see-through underline to fade in on hover.
+  if (line && line.a < 0.02) return { textDecoration: 'NONE' as const };
+  const thickness = raw.textDecorationThickness ?? '';
+  const px = thickness.endsWith('px') ? parseFloat(thickness) : thickness.endsWith('%') ? parseFloat(thickness) / 100 * fontSize : 0;
+  const differs = line && Math.max(...(['r', 'g', 'b', 'a'] as const).map(c => Math.abs(line[c] - text[c]))) > 0.04;
+  return {
+    textDecoration,
+    ...(differs && { decorationColor: line }),
+    ...(textDecoration !== 'NONE' && px > 0 && { decorationThicknessPx: Math.round(px * 100) / 100 }),
+  };
 }
 
 function mapTextTransform(rawTransform: string): 'ORIGINAL' | 'UPPER' | 'LOWER' | 'TITLE' {
@@ -248,10 +264,14 @@ export function mapTypography(
     ...(textAlignVertical ? { textAlignVertical } : {}),
     textAlignHorizontal: mapTextAlign(raw.textAlign),
     textTransform: mapTextTransform(raw.textTransform),
-    textDecoration: mapTextDecoration(raw.textDecoration),
+    ...decoration(raw, color, fontSize),
+    ...(raw.baselineRatio !== undefined && { baselineRatio: raw.baselineRatio }),
     whiteSpace,
     expectedLineCount,
-    ...(raw.measuredLines && { measuredLines: raw.measuredLines }),
+    ...(raw.measuredLines && {
+      measuredLines: raw.measuredLines.map(({ start, width, x }) => ({ start, width, ...(x !== undefined && { x }) })),
+    }),
+    ...(raw.direction === 'rtl' && { direction: 'RTL' as const }),
     isSingleLine,
     ...(raw.fontVariationSettings && raw.fontVariationSettings !== 'normal'
       ? { fontVariationSettings: raw.fontVariationSettings }

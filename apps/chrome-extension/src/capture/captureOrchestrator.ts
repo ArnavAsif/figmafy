@@ -1,3 +1,4 @@
+import { base64ToUint8Array } from '@web2figma/asset-manager';
 import { attachVisualLayers, captureReference, recordMotion, requestVisual } from './visualLayers.js';
 import { captureEmbeds } from './captureEmbeds.js';
 import { captureWebFonts } from './webFonts.js';
@@ -33,11 +34,15 @@ import { traverseDomTree } from './domTraversal.js';
 import { bakeMaskIcons } from './maskIcons.js';
 import { prepareVideoFrames } from './videoFrames.js';
 import { rasterizePixelSvgs } from './svgPixels.js';
+import { bakePatterns } from './backgroundPatterns.js';
+import { uprightRotations } from './rotations.js';
+import { loadSpriteFiles } from '../assets/svgReferences.js';
 import { settleScrollVars, type ScrollVarPose } from './scrollVars.js';
 import { settleScrollColors, type ScrollColors } from './scrollColors.js';
 import {
   captureCurrentPageState,
   getFullPageDimensions,
+  moveBottomBars,
   prepareFullPageForCapture,
   restorePageState,
   settledScrollPose,
@@ -114,9 +119,8 @@ export async function executeWebsiteCapture(
           : [];
 
     const fullPage = options.mode === 'full-page';
-    // A custom width counts when the window was really sized to it (MCP capture windows).
-    const canRecord = !viewportOverride?.simulated &&
-      (options.viewportPreset === 'current' || viewportOverride?.preset === 'custom') &&
+    // A chosen width counts when the page was really laid out at it (capture tabs and MCP windows).
+    const canRecord = (viewportOverride ? !viewportOverride.simulated : options.viewportPreset === 'current') &&
       (fullPage || options.mode === 'visible-viewport');
     if (options.hideWidgets && !multiTargets.length) {
       restoreWidgets = hideCaptureWidgets();
@@ -202,6 +206,13 @@ export async function executeWebsiteCapture(
       };
     }
 
+    if (options.includeSvgs !== false) await loadSpriteFiles(machine.signal);
+    const upright = uprightRotations(document.body ?? document.documentElement);
+    if (upright.angles.size) {
+      const restoreBefore = restorePoses;
+      restorePoses = () => { upright.restore(); restoreBefore?.(); };
+    }
+
     if (multiTargets.length > 1) {
       // Multi-section capture: capture each selected section cleanly and stack with 48px spacing
       machine.transition(
@@ -228,6 +239,8 @@ export async function executeWebsiteCapture(
           machine,
           warnings,
           unfilteredImageCache,
+          undefined,
+          upright.angles,
         );
         // Shift section tree into unified vertical stack starting at (0, cursorY)
         const dx = -sectionOriginX;
@@ -322,6 +335,7 @@ export async function executeWebsiteCapture(
         warnings,
         unfilteredImageCache,
         canvasFrames,
+        upright.angles,
       );
       canvasFrames?.clear();
 
@@ -356,6 +370,7 @@ export async function executeWebsiteCapture(
         const markupOnly = [...traversal.pixelSvgs].filter(([, node]) => node.media?.kind === 'svg');
         await rasterizePixelSvgs(markupOnly, registry, machine.signal);
       }
+      if (fullPage && !singleTarget) moveBottomBars(combinedRoot, window.innerHeight, pageDims.height);
     }
 
     machine.throwIfCancelled();
@@ -367,6 +382,7 @@ export async function executeWebsiteCapture(
     machine.throwIfCancelled();
     machine.transition('EXTRACTING_ASSETS', 68, 'Processing images, SVGs, and backgrounds...');
     await bakeMaskIcons(combinedRoot, registry, machine.signal, backgroundFetcher);
+    if (options.includeBackgroundImages) await bakePatterns(combinedRoot, registry, machine.signal).catch(() => 0);
 
     await resolvePendingAssets(
       registry,
@@ -432,13 +448,16 @@ export async function executeWebsiteCapture(
     const designDocument = convertCaptureToDesign(rawDocument);
     if (options.extractTypography) {
       machine.transition('CONVERTING', 92, 'Matching website fonts...');
-      await captureWebFonts(designDocument, machine.signal);
+      await captureWebFonts(designDocument, machine.signal, backgroundFetcher && (async (url) => {
+        const { ok, base64 } = await backgroundFetcher(url);
+        return ok && base64 ? new TextDecoder().decode(base64ToUint8Array(base64)) : undefined;
+      }));
       machine.throwIfCancelled();
     }
     if (fullPage || options.mode === 'visible-viewport') {
-      // Keep editable off-canvas slides accessible even when the website hides
-      // page overflow. The optional reference frame already clips its own tiles.
-      designDocument.root.clipping = !fullPage;
+      // The browser window crops logo strips and carousels at the page's edge.
+      // Every slide stays a layer: "Clip content" off on the page shows them.
+      designDocument.root.clipping = true;
       designDocument.root.layoutMode = 'NONE';
     }
     attachVisualLayers(designDocument, tiles, motion);

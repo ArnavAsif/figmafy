@@ -43,7 +43,8 @@ export function singleMaskUrl(image: string): string | undefined {
 export function readMaskIcon(style: CSSStyleDeclaration, width: number, height: number): MaskIcon | undefined {
   const image = maskValue(style, 'mask-image');
   if (!image || image === 'none') return undefined;
-  const url = singleMaskUrl(image);
+  // Framer writes an empty second layer: `url(icon.svg), none`.
+  const url = singleMaskUrl(image.replace(/(?:\s*,\s*none)+\s*$/, ''));
   if (!url || width <= 0 || height <= 0 || width > MAX_ICON_PX || height > MAX_ICON_PX) return undefined;
   if (style.backgroundImage && style.backgroundImage !== 'none') return undefined;
   const color = style.backgroundColor;
@@ -57,8 +58,8 @@ export function readMaskIcon(style: CSSStyleDeclaration, width: number, height: 
   return {
     url: resolved,
     color,
-    size: maskValue(style, 'mask-size') || 'auto',
-    position: maskValue(style, 'mask-position') || '0% 0%',
+    size: maskValue(style, 'mask-size').split(',')[0]!.trim() || 'auto',
+    position: maskValue(style, 'mask-position').split(',')[0]!.trim() || '0% 0%',
   };
 }
 

@@ -15,9 +15,11 @@ import {
   extractImageElement,
   extractInlineSvg,
   extractVideoPosterElement,
+  imageFilter,
   isBlankCanvas,
 } from '../assets/mediaExtractor.js';
 import type { CaptureStateMachine } from './stateMachine.js';
+import { clipShapesOf, passRingOn } from './cssMask.js';
 import { readMaskIcon } from './maskIcons.js';
 import { svgNeedsPixels } from './svgPixels.js';
 import {
@@ -25,6 +27,7 @@ import {
   extractGeometry,
   extractLayoutStyles,
   extractTypography,
+  inheritedDecoration,
   extractVisualStyles,
   parsePseudoContent,
   px,
@@ -32,6 +35,8 @@ import {
 import {
   intersectsViewport,
   isElementHidden,
+  isPlacedOutside,
+  paintsPastClip,
   isExtensionUiElement,
   isIgnoredTag,
 } from './visibility.js';
@@ -97,13 +102,13 @@ function textScale(style: CSSStyleDeclaration) {
  * `scaleX(0)` (or `scale: 0`) until hovered; such a box paints nothing.
  */
 export function pseudoPaint(style: Pick<CSSStyleDeclaration, 'transform' | 'transformOrigin' | 'scale' | 'translate'>) {
-  let sx = 1, sy = 1, tx = 0, ty = 0, turned = false;
+  let sx = 1, sy = 1, tx = 0, ty = 0, shareX = 0, shareY = 0, turned = false;
   const t = style.transform ?? 'none';
   const m = /^matrix(3d)?\(([^)]*)\)$/.exec(t.trim());
   if (m) {
     const v = m[2]!.split(',').map(Number);
     const [a, b, c, d, e, f] = m[1] ? [v[0], v[1], v[4], v[5], v[12], v[13]] : v;
-    if (Math.abs(a! * d! - b! * c!) < 1e-4) return { hidden: true, sx: 0, sy: 0, tx: 0, ty: 0, ox: 0, oy: 0, turned };
+    if (Math.abs(a! * d! - b! * c!) < 1e-4) return { hidden: true, sx: 0, sy: 0, tx: 0, ty: 0, ox: 0, oy: 0, turned, shareX: 0, shareY: 0 };
     turned = Math.abs(b!) > 1e-3 || Math.abs(c!) > 1e-3;
     if (!turned) { sx = a!; sy = d!; }
     tx = e ?? 0; ty = f ?? 0;
@@ -114,12 +119,13 @@ export function pseudoPaint(style: Pick<CSSStyleDeclaration, 'transform' | 'tran
   }
   if (style.translate && style.translate !== 'none') {
     const [x = '0', y = '0'] = style.translate.split(/\s+/);
-    if (x.endsWith('px')) tx += parseFloat(x);
-    if (y.endsWith('px')) ty += parseFloat(y);
+    // Tailwind 4 centres with `translate: -50% -50%`, a share of the box's own size.
+    if (x.endsWith('px')) tx += parseFloat(x); else if (x.endsWith('%')) shareX = parseFloat(x) / 100;
+    if (y.endsWith('px')) ty += parseFloat(y); else if (y.endsWith('%')) shareY = parseFloat(y) / 100;
   }
   const [ox = 0, oy = 0] = (style.transformOrigin ?? '').split(/\s+/).map(v => parseFloat(v) || 0);
   const hidden = !(Math.abs(sx) > 0.01 && Math.abs(sy) > 0.01);
-  return { hidden, sx: Math.abs(sx), sy: Math.abs(sy), tx, ty, ox, oy, turned };
+  return { hidden, sx: Math.abs(sx), sy: Math.abs(sy), tx, ty, ox, oy, turned, ...((shareX || shareY) && { shareX, shareY }) };
 }
 
 function getDirectTextNodes(el: Element): Text[] {
@@ -168,12 +174,82 @@ function textSpan(nodes: Text[]): TextSpan {
   };
 }
 
+/** The part of a text the browser shows before it draws "…", and the width of that sign. */
+export interface EllipsisCut {
+  text: string;
+  sign: number;
+}
+
+/**
+ * `text-overflow: ellipsis` and `-webkit-line-clamp` leave the whole text in
+ * the page and only draw its start. Finds how much of this text is drawn.
+ * An empty text means all of it lies past the cut.
+ */
+export function ellipsisCut(span: TextSpan, parent: Element | null, scale = 1): EllipsisCut | undefined {
+  const range = document.createRange();
+  if (!parent || typeof range.getClientRects !== 'function') return undefined;
+  const rectAt = (index: number): DOMRect | undefined => {
+    for (let i = index; i >= 0; i--) {
+      span.select(range, i, i + 1);
+      const rects = range.getClientRects();
+      const rect = rects[rects.length - 1];
+      if (rect && rect.width > 0) return rect;
+    }
+    return undefined;
+  };
+  let block = false;
+  for (let box: Element | null = parent, depth = 0; box && depth < 5; box = box.parentElement, depth++) {
+    const style = getComputedStyle(box);
+    const clamp = Number(style.webkitLineClamp) > 0 && style.overflowY !== 'visible' && box.scrollHeight > box.clientHeight + 1;
+    // Only the box that holds the line cuts it; a clamp also counts the lines of blocks inside it.
+    const oneLine = !clamp && !block && (style.textOverflow || '').includes('ellipsis') && style.overflowX !== 'visible' &&
+      box.scrollWidth > box.clientWidth;
+    if (clamp || oneLine) {
+      if (style.direction === 'rtl') return undefined;
+      const rect = box.getBoundingClientRect();
+      const right = rect.right - (px(style.paddingRight) + px(style.borderRightWidth)) * scale;
+      const bottom = rect.bottom - (px(style.paddingBottom) + px(style.borderBottomWidth)) * scale;
+      const end = span.data.trimEnd().length;
+      const middle = (r: DOMRect) => (r.top + r.bottom) / 2;
+      const last = end ? rectAt(end - 1) : undefined;
+      if (!last || (clamp ? middle(last) <= bottom : last.right <= right + 0.5)) return undefined;
+      const sign = (measurePseudoText('…', getComputedStyle(parent)) ?? 0) * scale;
+      const lineHeight = (parseFloat(style.lineHeight) || px(style.fontSize) * 1.2) * scale;
+      const fits = (count: number) => {
+        const r = count ? rectAt(count - 1) : rectAt(0);
+        if (!r) return count === 0;
+        const edge = count ? r.right : r.left;
+        if (!clamp) return edge + sign <= right + 0.5;
+        return middle(r) <= bottom && (middle(r) <= bottom - lineHeight || edge + sign <= right + 0.5);
+      };
+      const start = rectAt(span.data.length - span.data.trimStart().length);
+      if (!start || (clamp ? middle(start) > bottom : start.left >= right)) return { text: '', sign: 0 };
+      let lo = 0, hi = end;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >>> 1;
+        if (fits(mid)) lo = mid;
+        else hi = mid - 1;
+      }
+      // Never split a surrogate pair, such as an emoji.
+      if (/[\uD800-\uDBFF]/.test(span.data[lo - 1] ?? '')) lo--;
+      return { text: span.data.slice(0, lo).trimEnd(), sign };
+    }
+    block ||= !/^(inline|contents)$/.test(style.display);
+  }
+  return undefined;
+}
+
+/** The start of a text, as a text of its own. */
+function spanStart(span: TextSpan, length: number): TextSpan {
+  return { data: span.data.slice(0, length), length, select: (range, start, end) => span.select(range, start, Math.min(end, length)) };
+}
+
 function measureLines(text: TextSpan, rects: DOMRect[], origin?: number) {
   if (!rects.length || rects.length > 64 || text.length > 8192 ||
       rects.some((r, i) => i && r.top <= rects[i - 1]!.top + 2)) return undefined;
   const range = document.createRange();
   const line = (start: number, rect: DOMRect) => ({
-    start, width: Number(rect.width.toFixed(2)),
+    start, width: Number(rect.width.toFixed(2)), left: rect.left + window.scrollX, top: rect.top + window.scrollY, height: rect.height,
     ...(origin !== undefined && { x: Number((rect.left - origin).toFixed(2)) }),
   });
   const lines = [line(0, rects[0]!)];
@@ -201,10 +277,16 @@ function measureTextNodeMetrics(
   parentRect: DOMRect,
   style: CSSStyleDeclaration,
   scale = 1,
-): { rect: DOMRect; lines?: ReturnType<typeof measureLines>; lineCount?: number; firstLineIndentPx?: number; isMeasuredFromRange: boolean } | null {
+): { rect: DOMRect; lines?: ReturnType<typeof measureLines>; lineCount?: number; firstLineIndentPx?: number; firstLeft?: number; cut?: EllipsisCut; isMeasuredFromRange: boolean } | null {
   try {
     const range = document.createRange();
-    const span = textNode instanceof Text ? textSpan([textNode]) : textNode;
+    let span = textNode instanceof Text ? textSpan([textNode]) : textNode;
+    span.select(range, 0, 0);
+    const cut = ellipsisCut(span, range.startContainer.parentElement, scale);
+    if (cut) {
+      if (!cut.text.trim()) return { rect: parentRect, cut, isMeasuredFromRange: false };
+      span = spanStart(span, cut.text.length);
+    }
     // The exported string is trimmed. Exclude separator spaces from the
     // range too, so a preceding bold span retains its gap.
     const value = span.data;
@@ -213,6 +295,7 @@ function measureTextNodeMetrics(
     let lineCount: number | undefined;
     let lines: ReturnType<typeof measureLines>;
     let firstLineIndentPx: number | undefined;
+    let firstLeft: number | undefined;
     if (typeof range.getClientRects === 'function') {
       const clientRects = Array.from(range.getClientRects()).filter(
         (r) => r.width >= 0.5 && r.height >= 0.5,
@@ -234,9 +317,16 @@ function measureTextNodeMetrics(
           const right = Math.max(...parts.map((r) => r.right));
           return new DOMRect(left, parts[0]!.top, right - left, parts[0]!.height);
         });
-        if (lineCount === clientRects.length || !(textNode instanceof Text)) {
+        // Right-to-left text next to numbers gives several rects on a line too.
+        // Columns do not: there a later rect sits higher than an earlier one.
+        if (clientRects.every((r, i) => !i || r.top > clientRects[i - 1]!.top - 3)) {
           lines = measureLines(span, lineRects, style.display === 'inline' ? rect.left : undefined);
         }
+
+        firstLeft = lineRects[0]!.left;
+        // The browser's ellipsis takes room on the last line.
+        const tail = lines?.[lines.length - 1];
+        if (cut && tail) tail.width = Number((tail.width + cut.sign).toFixed(2));
 
         // CRITICAL FIX (Mixed-inline multi-line text overlap):
         // When a wrapped #text node starts mid-line right after an inline <span> (e.g. gradient span in <h1>),
@@ -257,10 +347,11 @@ function measureTextNodeMetrics(
       if (lineCount && lineHeight > 0 && style.lineHeight.endsWith('px')) {
         const height = lineHeight * lineCount;
         const lineBox = new DOMRect(rect.left, rect.top + (rect.height - height) / 2,
-          rect.width, height);
-        return { rect: lineBox, lines, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
+          rect.width + (cut && lineCount === 1 ? cut.sign : 0), height);
+        return { rect: lineBox, lines, lineCount, firstLineIndentPx, firstLeft, cut, isMeasuredFromRange: true };
       }
-      return { rect, lines, lineCount, firstLineIndentPx, isMeasuredFromRange: true };
+      const shown = cut && lineCount === 1 ? new DOMRect(rect.left, rect.top, rect.width + cut.sign, rect.height) : rect;
+      return { rect: shown, lines, lineCount, firstLineIndentPx, firstLeft, cut, isMeasuredFromRange: true };
     }
   } catch {
     // Fall through to safe parent content box fallback
@@ -477,6 +568,57 @@ export function blockPseudoOrigin(el: Element, pseudo: 'before' | 'after', rect:
   };
 }
 
+/**
+ * A pseudo-element of a flex box is an item like any other: it stands right
+ * beside its first or last item, a gap away. Undefined when there is no item
+ * to measure from.
+ */
+export function flexPseudoOrigin(el: Element, pseudo: 'before' | 'after', rect: DOMRect,
+  parent: CSSStyleDeclaration, style: CSSStyleDeclaration, width: number, height: number): { left: number; top: number } | undefined {
+  if (!/flex/.test(parent.display) || /^wrap/.test(parent.flexWrap || '') || !/^(0|)$/.test(style.order || '')) return undefined;
+  const items: { box: DOMRect; style?: CSSStyleDeclaration }[] = [];
+  for (const node of Array.from(el.childNodes)) {
+    if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      items.push({ box: range.getBoundingClientRect?.() ?? new DOMRect() });
+    } else if (node instanceof Element) {
+      const own = getComputedStyle(node);
+      if (own.display === 'none' || /absolute|fixed/.test(own.position)) continue;
+      if (own.display === 'contents' || !/^(0|)$/.test(own.order || '')) return undefined;
+      items.push({ box: node.getBoundingClientRect(), style: own });
+    }
+  }
+  const item = pseudo === 'before' ? items[0] : items[items.length - 1];
+  if (!item || (!item.box.width && !item.box.height)) return undefined;
+  const margin = (of: CSSStyleDeclaration | undefined, side: 'Top' | 'Right' | 'Bottom' | 'Left') => px(of?.[`margin${side}`]);
+  const column = /^column/.test(parent.flexDirection || '');
+  const first = (pseudo === 'before') !== (/reverse$/.test(parent.flexDirection || '') !== (!column && parent.direction === 'rtl'));
+  const gap = px(column ? parent.rowGap : parent.columnGap);
+  const align = !style.alignSelf || style.alignSelf === 'auto' ? parent.alignItems : style.alignSelf;
+  const across = (start: number, end: number, size: number, before: number, after: number) =>
+    /center|baseline/.test(align || '') ? (start + before + end - after - size) / 2 : /end$/.test(align || '') ? end - after - size : start + before;
+  if (column) {
+    return {
+      left: across(rect.left + px(parent.borderLeftWidth) + px(parent.paddingLeft), rect.right - px(parent.borderRightWidth) - px(parent.paddingRight),
+        width, margin(style, 'Left'), margin(style, 'Right')),
+      top: first ? item.box.top - margin(item.style, 'Top') - gap - margin(style, 'Bottom') - height
+        : item.box.bottom + margin(item.style, 'Bottom') + gap + margin(style, 'Top'),
+    };
+  }
+  return {
+    left: first ? item.box.left - margin(item.style, 'Left') - gap - margin(style, 'Right') - width
+      : item.box.right + margin(item.style, 'Right') + gap + margin(style, 'Left'),
+    top: across(rect.top + px(parent.borderTopWidth) + px(parent.paddingTop), rect.bottom - px(parent.borderBottomWidth) - px(parent.paddingBottom),
+      height, margin(style, 'Top'), margin(style, 'Bottom')),
+  };
+}
+
+/** An offset worked out in CSS px, in a box drawn at another scale; without a start it hung from the end. */
+function placed(offset: number, size: number, box: number, zoom: number, start: string): number {
+  return start && start !== 'auto' ? offset * zoom : box - (box - offset - size) * zoom - size * zoom;
+}
+
 function createPseudoNode(
   el: Element,
   pseudo: 'before' | 'after',
@@ -548,7 +690,13 @@ function createPseudoNode(
   const flowEdge = pPos !== 'absolute' && pPos !== 'fixed' && pStyle.display === 'inline' &&
     !/flex|grid/.test(parentStyle.display) ? textEdge(el, pseudo) : undefined;
 
-  if (flowEdge) {
+  const beside = pPos !== 'absolute' && pPos !== 'fixed'
+    ? flexPseudoOrigin(el, pseudo, parentRect, parentStyle, pStyle, resolvedW, resolvedH) : undefined;
+
+  if (beside) {
+    leftCoord = beside.left + (pPos === 'relative' ? px(pStyle.left) : 0);
+    topCoord = beside.top + (pPos === 'relative' ? px(pStyle.top) : 0);
+  } else if (flowEdge) {
     leftCoord = pseudo === 'after' ? flowEdge.right : flowEdge.left - resolvedW;
     topCoord = flowEdge.top + (flowEdge.height - resolvedH) / 2;
   } else if (pPos === 'absolute' || pPos === 'fixed') {
@@ -587,6 +735,10 @@ function createPseudoNode(
       parentStyle.display.includes('inline') ||
       parentStyle.display.includes('flex');
 
+    // A bar or curtain across a grid or a column is its first or last row.
+    const stacked = !isSoleChild && (/grid/.test(parentStyle.display) || /^column/.test(parentStyle.flexDirection || '')) &&
+      !/reverse/.test(parentStyle.flexDirection || '') && resolvedW >= parentRect.width - padL - padR - 1;
+
     if (isSoleChild && parentJustify === 'center') {
       leftCoord = parentRect.left + (parentRect.width - resolvedW) / 2;
     } else if (pseudo === 'after') {
@@ -594,7 +746,11 @@ function createPseudoNode(
     } else {
       leftCoord = parentRect.left + padL;
     }
-    if (isVertCentered) {
+    if (stacked) {
+      leftCoord = parentRect.left + padL;
+      topCoord = pseudo === 'before' ? parentRect.top + padT + px(pStyle.marginTop)
+        : parentRect.bottom - padB - px(pStyle.marginBottom) - resolvedH;
+    } else if (isVertCentered) {
       topCoord = parentRect.top + (parentRect.height - resolvedH) / 2;
     } else {
       topCoord = parentRect.top + padT + Math.max(0, (parentRect.height - padT - padB - resolvedH) / 2);
@@ -604,11 +760,21 @@ function createPseudoNode(
   // Apply the pseudo-element's own scale and translate (not a rotation).
   const paintW = paint.turned ? resolvedW : resolvedW * paint.sx;
   const paintH = paint.turned ? resolvedH : resolvedH * paint.sy;
+  leftCoord += (paint.shareX ?? 0) * resolvedW;
+  topCoord += (paint.shareY ?? 0) * resolvedH;
   if (!paint.turned) {
     leftCoord += paint.ox * (1 - paint.sx) + paint.tx;
     topCoord += paint.oy * (1 - paint.sy) + paint.ty;
   }
-  const pseudoRect = new DOMRect(leftCoord, topCoord, paintW, paintH);
+  // Inside a box drawn at another scale the pseudo-element shrinks with it.
+  const own = el as HTMLElement;
+  const zoomX = own.offsetWidth ? parentRect.width / own.offsetWidth : 1;
+  const zoomY = own.offsetHeight ? parentRect.height / own.offsetHeight : 1;
+  const zoomed = pPos === 'absolute' && Math.abs(zoomX - zoomY) < 0.02 && Math.abs(zoomX - 1) > 0.02;
+  const pseudoRect = zoomed
+    ? new DOMRect(parentRect.left + placed(leftCoord - parentRect.left, resolvedW, parentRect.width, zoomX, pStyle.left),
+      parentRect.top + placed(topCoord - parentRect.top, resolvedH, parentRect.height, zoomY, pStyle.top), paintW * zoomX, paintH * zoomY)
+    : new DOMRect(leftCoord, topCoord, paintW, paintH);
 
   let backgroundAssetId: string | undefined;
   if (options.includeBackgroundImages && hasBgImg) {
@@ -623,8 +789,9 @@ function createPseudoNode(
     isTextLeaf: Boolean(contentText.trim() && !hasVisibleBg && !hasBgImg && !hasVisibleBorder),
     text: contentText.trim() ? sanitizeText(contentText) : undefined,
     geometry: extractGeometry(pseudoRect, pStyle, scrollX, scrollY),
-    typography: extractTypography(pStyle, detectedFonts),
-    visual: extractVisualStyles(pStyle),
+    // The box is where the glyphs are, with any indent already in it.
+    typography: { ...extractTypography(pStyle, detectedFonts), textIndent: '0px' },
+    visual: extractVisualStyles(pStyle, new DOMRect(0, 0, resolvedW, resolvedH)),
     layout: extractLayoutStyles(pStyle),
     backgroundAssetId,
     ...(options.includeBackgroundImages ? maskIconOf(pStyle, resolvedW, resolvedH) : {}),
@@ -644,6 +811,8 @@ export async function traverseDomTree(
   warnings: CaptureWarning[],
   unfilteredCache?: Map<string, Uint8Array>,
   canvasFrames?: ReadonlyMap<HTMLCanvasElement, HTMLCanvasElement>,
+  /** Angles of the elements turned upright for this capture. */
+  angles?: ReadonlyMap<Element, number>,
 ): Promise<TraversalResult> {
   const startMs = performance.now();
   const styleCache = new ComputedStyleCache();
@@ -786,7 +955,12 @@ export async function traverseDomTree(
         : Array.from(el.classList || []);
 
     const geometry = extractGeometry(rect, style, scrollX, scrollY, el);
+    const angle = angles?.get(el);
+    if (angle) geometry.rotation = angle;
     const typography = extractTypography(style, detectedFonts);
+    if (!/underline|line-through/.test(typography.textDecoration) && getDirectTextNodes(el).length) {
+      Object.assign(typography, inheritedDecoration(el, parent => styleCache.get(parent)));
+    }
     // DOMRect includes ancestor transforms, computed font metrics do not.
     const scale = parentScale * textScale(style);
     if (scale > 0 && Number.isFinite(scale) && Math.abs(scale - 1) > 0.001) {
@@ -797,6 +971,15 @@ export async function traverseDomTree(
       }
     }
     const visual = extractVisualStyles(style, rect);
+    const clipShapes = clipShapesOf(el, style);
+    if (clipShapes) visual.clipShapes = clipShapes;
+    // The box shows content its own clip does not reach. A Figma frame would
+    // clip that too, so it stops clipping when nothing else is cut off, and a
+    // collapsed box keeps only the content that shows.
+    const collapsed = rect.width <= 2 || rect.height <= 2;
+    const pastClip = !isRoot && (collapsed || (el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)) &&
+      paintsPastClip(el, style);
+    if (pastClip) visual.overflowX = visual.overflowY = 'visible';
     const layout = extractLayoutStyles(style, el.tagName);
 
     // Media extraction (including <video> poster/frame support)
@@ -845,7 +1028,7 @@ export async function traverseDomTree(
     let backgroundAssetId: string | undefined;
     let backgroundAssetIds: string[] | undefined;
     if (options.includeBackgroundImages && visual.backgroundImage !== 'none') {
-      const allBgIds = extractAllBackgroundImageAssets(visual.backgroundImage, registry);
+      const allBgIds = extractAllBackgroundImageAssets(visual.backgroundImage, registry, imageFilter(el, style));
       if (allBgIds.length > 0) {
         backgroundAssetId = allBgIds[0];
         if (allBgIds.length > 1) backgroundAssetIds = allBgIds;
@@ -861,7 +1044,8 @@ export async function traverseDomTree(
       const inp = el as HTMLInputElement;
       inputType = inp.type || 'text';
       placeholder = inp.placeholder || undefined;
-      if (inputType !== 'password') {
+      // The value of a tick box, slider or colour picker is not shown as text.
+      if (!/^(password|checkbox|radio|hidden|range|color|file|image)$/.test(inputType)) {
         if (inp.value) {
           directFormText = sanitizeText(inp.value);
         } else if (inputType === 'submit') {
@@ -932,7 +1116,8 @@ export async function traverseDomTree(
         ? el.assignedNodes({ flatten: true })
         : Array.from((openShadowRoot ?? el).childNodes).flatMap((child): Node[] =>
             child instanceof HTMLSlotElement && styleCache.get(child).display === 'contents'
-              ? child.assignedNodes({ flatten: true }) : [child]);
+              ? child.assignedNodes({ flatten: true }) : [child])
+            .filter(child => !pastClip || !collapsed || (child instanceof Element && isPlacedOutside(child)));
       const directTextNodes = childNodesList.filter((child): child is Text =>
         child.nodeType === Node.TEXT_NODE && Boolean(child.textContent?.trim()));
 
@@ -955,9 +1140,17 @@ export async function traverseDomTree(
             const source = directTextNodes.length === 1 ? directTextNodes[0]!
               : contiguous ? textSpan(childNodesList.filter((c): c is Text => c.nodeType === Node.TEXT_NODE)) : undefined;
             const firstMeasured = measureTextNodeMetrics(source ?? directTextNodes[0]!, rect, style, scale);
+            if (firstMeasured?.cut && !firstMeasured.cut.text.trim()) directText = undefined;
+            else if (firstMeasured?.cut) directText = sanitizeText(`${firstMeasured.cut.text.replace(/\s+/g, ' ').trim()}…`);
+            // An opening quote mark can take the first line's indent: use the text's own.
+            if (source && px(style.textIndent) && firstMeasured?.firstLeft !== undefined && style.direction !== 'rtl' &&
+                /^(start|left|justify|)$/.test(style.textAlign)) {
+              typography.textIndent = `${(firstMeasured.firstLeft - rect.left -
+                (px(style.paddingLeft) + px(style.borderLeftWidth)) * scale).toFixed(2)}px`;
+            }
             // Offsets below are measured from the box the node ends up with.
             let box = rect;
-            if (source && style.display === 'inline' && firstMeasured?.isMeasuredFromRange &&
+            if (source && /^(inline|contents)$/.test(style.display) && firstMeasured?.isMeasuredFromRange &&
                 !Object.values(geometry.padding).some(Boolean)) {
               Object.assign(geometry, extractGeometry(firstMeasured.rect, style, scrollX, scrollY));
               box = firstMeasured.rect;
@@ -1004,7 +1197,7 @@ export async function traverseDomTree(
             const rawStr = (childNode.textContent ?? '').replace(/\s+/g, ' ').trim();
             if (!rawStr) continue;
             const measured = measureTextNodeMetrics(childNode as Text, rect, style, scale);
-            if (!measured) continue;
+            if (!measured || (measured.cut && !measured.cut.text.trim())) continue;
             textIdx += 1;
             textNodes += 1;
             // When a wrapped #text node starts mid-line (after an inline <span>), use the parent's full
@@ -1027,7 +1220,7 @@ export async function traverseDomTree(
               classNames: [],
               isTextLeaf: true,
               spaceBefore,
-              text: sanitizeText(rawStr),
+              text: sanitizeText(measured.cut ? `${measured.cut.text.replace(/\s+/g, ' ').trim()}…` : rawStr),
               // CRITICAL FIX: Synthetic #text nodes have ZERO CSS padding/margin of their own — their
               // Range rect is ALREADY positioned inside the parent's padding! Never inherit parent padding!
               geometry: {
@@ -1094,8 +1287,8 @@ export async function traverseDomTree(
     // never painted. Give it the union of its children so they keep their
     // positions, and drop the styles that would clip or paint in Figma.
     if (!isRoot && style.display === 'contents') {
-      if (!children.length) return null;
-      const box = unionGeometry(children);
+      // Its own text was measured above, and is the box already.
+      const box = directText ? geometry : unionGeometry(children);
       if (!box) return null;
       Object.assign(geometry, box, {
         padding: { top: 0, right: 0, bottom: 0, left: 0 },
@@ -1145,6 +1338,7 @@ export async function traverseDomTree(
       ...(el.shadowRoot ? { isShadowHost: true } : {}),
       children,
     };
+    passRingOn(node);
     if (tag === 'iframe' && options.includeImages && rect.width >= 160 && rect.height >= 24 &&
         rect.right > 0 && rect.left < viewportW && rect.bottom > 0) {
       embeds.set(el as HTMLIFrameElement, node);

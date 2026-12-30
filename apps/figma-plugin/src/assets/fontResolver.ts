@@ -1,4 +1,4 @@
-import type { TypographyStyle } from '@web2figma/shared-schema';
+import { splitFontName, type TypographyStyle } from '@web2figma/shared-schema';
 import type { FontFallbackRecord } from '../messages.js';
 
 function familyKey(name: string) {
@@ -153,6 +153,15 @@ export class FontResolver {
         this.recordFallback(requestedLabel, exact);
       }
       return exact;
+    }
+
+    // Captures made before 1.8.24 can name a weight in the family ("Poppins
+    // Medium", "Figtree Light" for a whole variable font).
+    const parts = splitFontName(requestedFamily);
+    if (parts.family !== requestedFamily) {
+      const face = parts.weight !== undefined && weight === 400 ? parts.weight : weight;
+      const base = await this.tryLoadFamily(parts.family, getStyleCandidates(face, isItalic || !!parts.italic));
+      if (base) return base;
     }
 
     // 2. Try declared CSS fallback families in order

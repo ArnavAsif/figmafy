@@ -4,6 +4,7 @@ import {
   type RawElementNode,
   type RGBA,
 } from '@web2figma/shared-schema';
+import { cssLength, lengthTokens } from './backgroundLayers.js';
 import { isVisibleColor, parseCssColor, splitTopLevelCommas } from './colorParser.js';
 
 export interface ParsedClipPath {
@@ -35,6 +36,7 @@ function resolveCoord(token: string | undefined, refSize: number, fallback: numb
   if (t === 'left' || t === 'top') return 0;
   if (t === 'right' || t === 'bottom') return refSize;
   if (t === 'center') return refSize / 2;
+  if (/^(calc|min|max|clamp)\(/.test(t)) return cssLength(t, refSize) ?? fallback;
   if (t.endsWith('%')) {
     const pct = parseFloat(t);
     return Number.isFinite(pct) ? (pct / 100) * refSize : fallback;
@@ -64,13 +66,13 @@ function buildSvgWithFills(
   const lastSolid = [...visibleFills].reverse().find((f) => f.type === 'SOLID');
 
   if (lastGradient && lastGradient.type === 'GRADIENT_LINEAR' && lastGradient.gradientStops.length >= 2) {
-    // Reconstruct approximate SVG linearGradient vector from Figma gradientTransform row 0
-    const dx = lastGradient.gradientTransform[0][0];
-    const dy = lastGradient.gradientTransform[0][1];
-    const x1 = r2((0.5 - 0.5 * dx) * 100);
-    const y1 = r2((0.5 - 0.5 * dy) * 100);
-    const x2 = r2((0.5 + 0.5 * dx) * 100);
-    const y2 = r2((0.5 + 0.5 * dy) * 100);
+    // The first row of the transform is the gradient's course over the box.
+    const [a, b, c] = lastGradient.gradientTransform[0];
+    const gx = a / w, gy = b / h;
+    const square = gx * gx + gy * gy || 1;
+    const middle = (a + b) / 2 + c;
+    const [x1, y1] = [w / 2 - gx * middle / square, h / 2 - gy * middle / square].map(r2);
+    const [x2, y2] = [w / 2 + gx * (1 - middle) / square, h / 2 + gy * (1 - middle) / square].map(r2);
     const stopsXml = lastGradient.gradientStops
       .map(
         (s) =>
@@ -78,7 +80,7 @@ function buildSvgWithFills(
       )
       .join('');
     return sanitizeSvgMarkup(
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="g0" x1="${x1}%" y1="${y1}%" x2="${x2}%" y2="${y2}%">${stopsXml}</linearGradient></defs>${shapeElement.replace('FILL_TOKEN', 'url(#g0)')}</svg>`,
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><defs><linearGradient id="g0" gradientUnits="userSpaceOnUse" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}">${stopsXml}</linearGradient></defs>${shapeElement.replace('FILL_TOKEN', 'url(#g0)')}</svg>`,
     );
   }
 
@@ -90,6 +92,63 @@ function buildSvgWithFills(
   return sanitizeSvgMarkup(
     `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${shapeElement.replace('FILL_TOKEN', fillColor)}</svg>`,
   );
+}
+
+/** Writes the commands of CSS `shape()` as SVG path data; undefined for one it does not know. */
+function shapePath(body: string, w: number, h: number): { d: string; rule: string } | undefined {
+  const [head = '', ...commands] = splitTopLevelCommas(body);
+  const start = /^(?:(evenodd|nonzero)\s+)?from\s+(.+)$/i.exec(head.trim());
+  if (!start) return undefined;
+  const points = (text: string) => {
+    const tokens = lengthTokens(text.replace(/\bfrom\s+(start|end|origin)\b/gi, ' '));
+    if (tokens.length !== 2) return undefined;
+    return `${r2(resolveCoord(tokens[0], w, 0))} ${r2(resolveCoord(tokens[1], h, 0))}`;
+  };
+  const first = points(start[2]!);
+  if (!first) return undefined;
+  const d = [`M${first}`];
+  for (const command of commands) {
+    const text = command.trim();
+    if (/^close$/i.test(text)) { d.push('Z'); continue; }
+    const match = /^(move|line|hline|vline|curve|smooth|arc)\s+(to|by)\s+([\s\S]+)$/i.exec(text);
+    if (!match) return undefined;
+    const name = match[1]!.toLowerCase();
+    const letter = (upper: string) => match[2]!.toLowerCase() === 'by' ? upper.toLowerCase() : upper;
+    const [target = '', rest = ''] = match[3]!.split(/\s+(?:with|of)\s+/i);
+    if (name === 'hline' || name === 'vline') {
+      const size = name === 'hline' ? w : h;
+      d.push(`${letter(name === 'hline' ? 'H' : 'V')}${r2(resolveCoord(target, size, 0))}`);
+      continue;
+    }
+    const end = points(target);
+    if (!end) return undefined;
+    if (name === 'move' || name === 'line') d.push(`${letter(name === 'move' ? 'M' : 'L')}${end}`);
+    else if (name === 'arc') {
+      const radii = lengthTokens(rest.replace(/\b(cw|ccw|large|small)\b|\brotate\s+\S+/gi, ' '));
+      const turn = parseFloat(/\brotate\s+(\S+)/i.exec(rest)?.[1] ?? '0') || 0;
+      const reference = Math.hypot(w, h) / Math.SQRT2;
+      const rx = r2(resolveCoord(radii[0], radii[1] ? w : reference, 0)), ry = radii[1] ? r2(resolveCoord(radii[1], h, 0)) : rx;
+      d.push(`${letter('A')}${rx} ${ry} ${turn} ${/\blarge\b/i.test(rest) ? 1 : 0} ${/(^|\s)cw\b/i.test(rest) ? 1 : 0} ${end}`);
+    } else {
+      const controls = rest ? rest.split('/').map(points) : [];
+      if (controls.includes(undefined) || (name === 'curve' && !controls.length)) return undefined;
+      const kind = name === 'curve' ? (controls.length > 1 ? 'C' : 'Q') : (controls.length ? 'S' : 'T');
+      d.push(`${letter(kind)}${[...controls, end].join(' ')}`);
+    }
+  }
+  return { d: d.join(''), rule: start[1]?.toLowerCase() ?? 'nonzero' };
+}
+
+/** The clip of `clip-path: url(#id)`, from the shapes of that `<clipPath>`. */
+export function clipFromShapes(shapes: { markup: string; perBox: boolean }, width: number, height: number): ParsedClipPath {
+  const w = Math.max(1, width), h = Math.max(1, height);
+  const place = shapes.perBox ? ` transform="scale(${w} ${h})"` : '';
+  const shape = `<g fill="FILL_TOKEN"${place}>${shapes.markup}</g>`;
+  return {
+    kind: 'path',
+    maskSvg: buildSvgWithFills(shape, w, h, []),
+    buildFilledSvg: (fills) => buildSvgWithFills(shape, w, h, fills),
+  };
 }
 
 /**
@@ -123,7 +182,7 @@ export function parseCssClipPath(
 
     const points: string[] = [];
     for (let i = startIdx; i < parts.length; i++) {
-      const coords = parts[i]!.trim().split(/\s+/).filter(Boolean);
+      const coords = lengthTokens(parts[i]!);
       if (coords.length < 2) continue;
       const x = r2(resolveCoord(coords[0], w, 0));
       const y = r2(resolveCoord(coords[1], h, 0));
@@ -145,7 +204,7 @@ export function parseCssClipPath(
   if (circleMatch) {
     const body = (circleMatch[1] ?? '').trim();
     const [radPartRaw, posPartRaw] = body.split(/\s+at\s+/i);
-    const posTokens = (posPartRaw ?? '').trim().split(/\s+/).filter(Boolean);
+    const posTokens = lengthTokens(posPartRaw ?? '');
     const cx = r2(resolveCoord(posTokens[0], w, w / 2));
     const cy = r2(resolveCoord(posTokens[1], h, h / 2));
 
@@ -174,10 +233,10 @@ export function parseCssClipPath(
   if (ellipseMatch) {
     const body = (ellipseMatch[1] ?? '').trim();
     const [radPartRaw, posPartRaw] = body.split(/\s+at\s+/i);
-    const posTokens = (posPartRaw ?? '').trim().split(/\s+/).filter(Boolean);
+    const posTokens = lengthTokens(posPartRaw ?? '');
     const cx = r2(resolveCoord(posTokens[0], w, w / 2));
     const cy = r2(resolveCoord(posTokens[1], h, h / 2));
-    const radTokens = (radPartRaw ?? '').trim().split(/\s+/).filter(Boolean);
+    const radTokens = lengthTokens(radPartRaw ?? '');
     const rx = Math.max(0.5, r2(resolveCoord(radTokens[0], w, w / 2)));
     const ry = Math.max(0.5, r2(resolveCoord(radTokens[1] ?? radTokens[0], h, h / 2)));
 
@@ -193,7 +252,7 @@ export function parseCssClipPath(
   const insetMatch = /^inset\(\s*([\s\S]+?)\s*\)$/i.exec(trimmed);
   if (insetMatch && insetMatch[1]) {
     const [boxPartRaw, roundPartRaw] = insetMatch[1].split(/\s+round\s+/i);
-    const boxTokens = (boxPartRaw ?? '').trim().split(/\s+/).filter(Boolean);
+    const boxTokens = lengthTokens(boxPartRaw ?? '');
     if (boxTokens.length >= 1) {
       const top = resolveCoord(boxTokens[0], h, 0);
       const right = resolveCoord(boxTokens[1] ?? boxTokens[0], w, 0);
@@ -212,7 +271,19 @@ export function parseCssClipPath(
     }
   }
 
-  // 5. path("M ...")
+  // 5. shape(from x y, curve to x y with cx cy, ...)
+  const shapeMatch = /^shape\(\s*([\s\S]+?)\s*\)$/i.exec(trimmed);
+  const outline = shapeMatch && shapePath(shapeMatch[1]!, w, h);
+  if (outline) {
+    const shape = `<path d="${outline.d}" fill-rule="${outline.rule}" fill="FILL_TOKEN"/>`;
+    return {
+      kind: 'path',
+      maskSvg: buildSvgWithFills(shape, w, h, []),
+      buildFilledSvg: (fills) => buildSvgWithFills(shape, w, h, fills),
+    };
+  }
+
+  // 6. path("M ...")
   const pathMatch = /^path\(\s*(?:(?:evenodd|nonzero)\s*,\s*)?["']([^"']+)["']\s*\)$/i.exec(trimmed);
   if (pathMatch && pathMatch[1]) {
     const d = pathMatch[1].trim();

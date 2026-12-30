@@ -67,7 +67,7 @@ If you capture sites that host images on external CDNs with strict CORS policies
 
 1. Open a website in Chrome (e.g. a landing page, documentation site, or storefront).
 2. Open **Figmafy** from the toolbar.
-3. Select **Current Tab** and **Full Page**. Figmafy automatically checks for motion. Use **Settings** to disable recording or add a screenshot overlay for one capture. Click **Capture Website** and keep the popup open.
+3. Select **Current Tab** and **Full Page**. Figmafy automatically checks for motion. Use **Settings** to disable recording or add a screenshot overlay for one capture. Click **Capture Website**. The popup may close; the toolbar icon shows the progress and **OK** when the capture is ready.
 4. Wait for the progress bar to complete and review the **Capture Preview**.
 5. Choose **Copy to Figma** and press Ctrl+V or Cmd+V on a Figma Design canvas, or use **Download .fig** and drop the saved file into Figma Drafts in the file browser to create a new design.
 6. To stay in your design, choose **Plugin ZIP**. Run Figmafy in the desktop design and drop the ZIP into its window. Drop additional ZIPs to append frames. While Figmafy is open, it also handles canvas drops of files named figmafy-*.zip. Clicking the upload area lets you preview settings before import.

@@ -2,6 +2,7 @@ import { executeWebsiteCapture } from '../capture/captureOrchestrator.js';
 import { SectionSelectorOverlay } from '../capture/sectionSelector.js';
 import { CaptureStateMachine } from '../capture/stateMachine.js';
 import type { ExtensionMessage } from '../utils/messages.js';
+import { showStatus } from './statusPill.js';
 
 declare global {
   interface Window {
@@ -37,6 +38,11 @@ if (!window.__WEB2FIGMA_CONTENT_LOADED__) {
 
     if (msg.type === 'PING_CONTENT') {
       sendResponse({ ok: true });
+      return false;
+    }
+
+    if (msg.type === 'CAPTURE_STATUS') {
+      showStatus(msg.note);
       return false;
     }
 

@@ -138,6 +138,8 @@ export interface RawGeometry {
   isStackingContext?: boolean;
   transform: string;
   transformOrigin?: string;
+  /** Clockwise angle of an element that was turned upright to be measured. */
+  rotation?: number;
   /** Untransformed CSS layout box dimensions (HTMLElement.offsetWidth/offsetHeight) for accurate rotated/skewed reconstruction */
   offsetWidth?: number;
   offsetHeight?: number;
@@ -162,6 +164,8 @@ export interface RawTypography {
   textDecoration: string;
   textDecorationColor?: string;
   textDecorationThickness?: string;
+  /** Distance from the middle of a line down to the baseline, per px of font size. */
+  baselineRatio?: number;
   textUnderlineOffset?: string;
   textShadow?: string;
   fontVariationSettings?: string;
@@ -172,7 +176,10 @@ export interface RawTypography {
   fontLoaded?: boolean;
   /** Measured line count in the browser via Range.getClientRects() or box height */
   measuredLineCount?: number;
-  measuredLines?: import('./design.js').TypographyStyle['measuredLines'];
+  /** `left`, `top` and `height` place each line on the page, to join the lines of mixed inline text. */
+  measuredLines?: Array<{ start: number; width: number; x?: number; left?: number; top?: number; height?: number }>;
+  /** Set for right-to-left text. */
+  direction?: 'rtl';
   /** Measured inline text glyph width via Range.getBoundingClientRect().width */
   measuredTextWidth?: number;
   /** Exact offset of first glyph rect relative to element's border-box (left, top) */
@@ -217,6 +224,12 @@ export interface RawVisualStyles {
   filter: string;
   backdropFilter: string;
   clipPath: string;
+  /** Shapes of the `<clipPath>` that `clip-path: url(#id)` names; in shares of the box when `perBox`. */
+  clipShapes?: { markup: string; perBox: boolean };
+  /** A mask made of gradients, usually fading the element out at its edges. */
+  mask?: { image: string; size: string; position: string; repeat: string; intersect: boolean };
+  /** A mask that cuts the middle out and leaves a border of this width, painted with the background. */
+  maskRing?: BoxSides;
 }
 
 export interface RawLayoutStyles {

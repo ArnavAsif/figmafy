@@ -1,17 +1,18 @@
 import { fetchAssetSafe, uint8ArrayToBase64 } from '@web2figma/asset-manager';
-import type {
-  CaptureViewport,
-  Web2FigmaDocument,
-} from '@web2figma/shared-schema';
+import type { Web2FigmaDocument } from '@web2figma/shared-schema';
 import {
   checkUrlAccessibility,
   VIEWPORT_PRESET_WIDTHS,
   type ActiveTabInfo,
   type CaptureProgressEvent,
+  type CaptureStatusNote,
   type ExtensionMessage,
   type StoredCaptureState,
 } from '../utils/messages.js';
-import { captureThumbnailSafe, ensureContentScriptInjected, waitForTabComplete } from './tabs.js';
+import { captureThumbnailSafe, ensureContentScriptInjected, waitForPageLoad, waitForTabComplete } from './tabs.js';
+import { loadCaptureState, saveCaptureState } from './captureStore.js';
+import { holdPage, isPageHeld, releasePage, screenshotPage } from './pageControl.js';
+import { fitWidth, hasHostPermission } from './automation.js';
 import {
   handleAutomationContentProgress,
   handleMcpPopupMessage,
@@ -26,22 +27,70 @@ let captureState: StoredCaptureState = {
 
 type CaptureRequest = Extract<ExtensionMessage, { type: 'REQUEST_CAPTURE' }>;
 interface CaptureJob {
+  /** The tab being captured: the user's own, or the temporary one at the chosen width. */
+  tabId: number;
+  /** Window or tab opened for this capture. */
   windowId?: number;
-  tabId?: number;
-  panelTabId?: number;
+  temporaryTab?: boolean;
 }
 let activeJob: CaptureJob | undefined;
 
 function updateState(partial: Partial<StoredCaptureState>): void {
+  const { status, document } = captureState;
   captureState = {
     ...captureState,
     ...partial,
     updatedAt: Date.now(),
   };
+  if (captureState.status !== status || captureState.document !== document) void saveCaptureState(captureState);
 }
+
+/** Tab the user started the capture from; it shows the progress. */
+let statusTabId: number | undefined;
+
+function showStatus(note?: CaptureStatusNote): void {
+  if (statusTabId === undefined) return;
+  chrome.tabs.sendMessage(statusTabId, { type: 'CAPTURE_STATUS', note } satisfies ExtensionMessage).catch(() => {
+    // The user moved that tab to another page; the badge still shows progress.
+  });
+}
+
+let shownPercent = -1;
+
+function showProgress({ percent, message }: CaptureProgressEvent): void {
+  if (percent !== shownPercent) {
+    shownPercent = percent;
+    void setBadge(`${percent}%`, '#69376F');
+  }
+  void chrome.action.setTitle?.({ title: `Figmafy ${percent}%: ${message}` });
+  showStatus({ state: 'running', percent, message });
+}
+
+/** Ends the progress display. Without a state the capture was cancelled. */
+function showOutcome(state?: 'done' | 'error', message = ''): void {
+  shownPercent = -1;
+  void setBadge(state === 'done' ? 'OK' : state === 'error' ? '!' : '', state === 'done' ? '#16A34A' : state === 'error' ? '#DC2626' : '#69376F');
+  void chrome.action.setTitle?.({ title: state ? `Figmafy: ${message}` : 'Figmafy' });
+  showStatus(state && { state, percent: 100, message });
+  statusTabId = undefined;
+}
+
+const READY_MESSAGE = 'Capture ready. Click the Figmafy icon to copy it to Figma.';
+
+// Chrome may stop this worker when it is idle. Bring back the finished capture,
+// and do not leave the popup waiting for one that died with the worker.
+const restored = loadCaptureState().then((saved) => {
+  if (!saved || captureState.status !== 'idle' || activeJob) return;
+  captureState = saved;
+  if (saved.status === 'capturing') {
+    updateState({ status: 'error', error: 'Chrome stopped the capture. Please capture again.' });
+    showOutcome('error', 'Chrome stopped the capture.');
+  }
+});
 
 function broadcastProgress(progress: CaptureProgressEvent): void {
   updateState({ status: 'capturing', progress });
+  showProgress(progress);
   chrome.runtime
     .sendMessage({ type: 'CAPTURE_PROGRESS', progress } satisfies ExtensionMessage)
     .catch(() => {
@@ -58,129 +107,157 @@ async function setBadge(text: string, color: string): Promise<void> {
   }
 }
 
-async function showCaptureResult(tabId: number, panelTabId?: number) {
-  // Return from the temporary progress panel to the original toolbar.
-  // Leave the result available in the panel if the user switched away.
+async function showCaptureResult(tabId: number) {
+  // Open the result when the user is still on the captured website. Anyone
+  // who moved on to other work sees the badge and is not interrupted.
   const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-  if (!active || captureState.tabId !== tabId || captureState.status === 'capturing') return;
-  if (active.id !== tabId && active.id !== panelTabId) return;
+  if (active?.id !== tabId || captureState.tabId !== tabId || captureState.status === 'capturing') return;
   const win = await chrome.windows.get(active.windowId);
   if (!win.focused) return;
-  const source = await chrome.tabs.get(tabId);
-  if (!source.active) return;
-  if (active.windowId !== source.windowId) await chrome.windows.update(source.windowId, { focused: true });
   const popups = await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.POPUP] });
-  if (!popups.length) await chrome.action.openPopup({ windowId: source.windowId });
-  if (panelTabId !== undefined) {
-    const panel = await chrome.tabs.get(panelTabId);
-    if (panel.windowId !== source.windowId && panel.url === chrome.runtime.getURL('popup.html')) {
-      await chrome.tabs.remove(panelTabId);
-    }
+  if (!popups.length) await chrome.action.openPopup({ windowId: active.windowId });
+}
+
+function checkJob(job: CaptureJob): void {
+  if (activeJob !== job) throw new Error('Capture cancelled.');
+}
+
+async function captureInContent(tabId: number, message: ExtensionMessage, failure: string): Promise<Web2FigmaDocument> {
+  const resp = await chrome.tabs.sendMessage(tabId, message);
+  if (!resp?.ok || !resp.document) throw new Error(resp?.error ?? failure);
+  return resp.document as Web2FigmaDocument;
+}
+
+/**
+ * Captures the page in its own background tab, laid out at exactly the
+ * requested width. The user's tab, window and focus stay as they are.
+ * Returns undefined when Chrome does not allow the debugger.
+ */
+async function captureInBackgroundTab(url: string, source: chrome.tabs.Tab, width: number,
+  options: CaptureRequest['options'], job: CaptureJob): Promise<Web2FigmaDocument | undefined> {
+  if (!(await hasHostPermission())) {
+    throw new Error('Capturing at another width needs website access. Click Capture Website again and choose Allow.');
+  }
+  const tab = await chrome.tabs.create({
+    url: 'about:blank', active: false, windowId: source.windowId, index: source.index + 1,
+  });
+  const tabId = tab.id!;
+  let lost: (error: Error) => void = () => {};
+  const ended = new Promise<never>((_, reject) => { lost = reject; });
+  ended.catch(() => {});
+  try {
+    checkJob(job);
+    // Set the width before the page loads, so it never sees another one.
+    const held = await holdPage(tabId, { width, height: width < 600 ? 844 : 900 },
+      () => lost(new Error('The capture tab was closed, or Cancel was clicked in Chrome\'s "started debugging" bar.')));
+    if (!held) return undefined;
+    job.tabId = tabId;
+    job.temporaryTab = true;
+    return await Promise.race([ended, (async () => {
+      await chrome.tabs.update(tabId, { url, muted: true });
+      await waitForPageLoad(tabId);
+      checkJob(job);
+      await ensureContentScriptInjected(tabId);
+      const thumbnail = await screenshotPage(tabId, 'jpeg').catch(() => undefined);
+      checkJob(job);
+      const doc = await captureInContent(tabId, {
+        type: 'RUN_CAPTURE_IN_CONTENT',
+        options,
+        viewportOverride: { preset: options.viewportPreset, simulated: false, requestedWidth: width },
+      }, 'Capture at this width failed.');
+      if (thumbnail) doc.metadata.thumbnailDataUrl = thumbnail;
+      return doc;
+    })()]);
+  } finally {
+    await releasePage(tabId);
+    await chrome.tabs.remove(tabId).catch(() => {});
   }
 }
 
-async function runCaptureOnTab(
-  { tabId, options, workArea }: CaptureRequest,
-  job: CaptureJob,
-  progressWindowId?: number,
-): Promise<Web2FigmaDocument> {
+/** Fallback without the debugger: a visible window of about the requested width. */
+async function captureInWindow(url: string, width: number, { options, workArea }: CaptureRequest,
+  job: CaptureJob): Promise<Web2FigmaDocument> {
+  const outerWidth = width + workArea.frameWidth;
+  const createdWin = await chrome.windows.create({
+    url,
+    type: 'popup',
+    width: outerWidth,
+    left: workArea.left + Math.max(0, Math.floor((workArea.width - outerWidth) / 2)),
+    top: workArea.top,
+    height: Math.min(900, workArea.height),
+    focused: true,
+  });
+
+  const tabId = createdWin?.tabs?.[0]?.id;
+  const windowId = createdWin?.id;
+  if (!tabId || !windowId) {
+    if (windowId) await chrome.windows.remove(windowId).catch(() => {});
+    throw new Error('Failed to open simulated viewport window.');
+  }
+
+  try {
+    checkJob(job);
+    job.windowId = windowId;
+    job.tabId = tabId;
+    await waitForTabComplete(tabId);
+    checkJob(job);
+    await ensureContentScriptInjected(tabId);
+    const viewport = await fitWidth(windowId, tabId, width);
+    const thumbnail = await captureThumbnailSafe(windowId);
+    checkJob(job);
+    const doc = await captureInContent(tabId, {
+      type: 'RUN_CAPTURE_IN_CONTENT',
+      options,
+      viewportOverride: {
+        preset: options.viewportPreset, simulated: Math.abs(viewport.width - width) > 1, requestedWidth: width,
+      },
+    }, 'Simulated viewport capture failed.');
+    if (thumbnail) doc.metadata.thumbnailDataUrl = thumbnail;
+    return doc;
+  } finally {
+    await chrome.windows.remove(windowId).catch(() => {});
+  }
+}
+
+async function runCaptureOnTab(request: CaptureRequest, job: CaptureJob): Promise<Web2FigmaDocument> {
+  const { tabId, options } = request;
   const tab = await chrome.tabs.get(tabId);
   const access = checkUrlAccessibility(tab.url);
   if (!access.accessible || !tab.url) {
     throw new Error(access.restrictedReason ?? 'This page cannot be captured.');
   }
 
-  // Determine if simulated viewport width is requested
   const targetWidth =
     options.viewportPreset === 'custom'
       ? Math.max(320, Math.min(2560, options.customViewportWidth || 1440))
       : VIEWPORT_PRESET_WIDTHS[options.viewportPreset];
 
-  const isSimulated = options.viewportPreset !== 'current' && typeof targetWidth === 'number';
-
-  if (isSimulated && targetWidth) {
+  if (options.viewportPreset !== 'current' && typeof targetWidth === 'number') {
+    await ensureContentScriptInjected(tabId).catch(() => {}); // Shows the progress there.
     broadcastProgress({
       stage: 'PREPARING',
       percent: 4,
-      message: `Opening ${targetWidth}px simulated viewport window...`,
+      message: `Opening the page at ${targetWidth}px...`,
     });
-
-    // The progress window uses the same Chrome popup frame as the website.
-    const outerWidth = targetWidth + workArea.frameWidth;
-    const panel = progressWindowId === undefined ? undefined : await chrome.windows.get(progressWindowId);
-    const freeWidth = (panel?.left ?? workArea.left + workArea.width) - workArea.left;
-    const createdWin = await chrome.windows.create({
-      url: tab.url,
-      type: 'popup',
-      width: outerWidth,
-      left: workArea.left + Math.max(0, Math.floor((freeWidth - outerWidth) / 2)),
-      top: workArea.top,
-      height: Math.min(900, workArea.height),
-      focused: true,
-    });
-
-    const simTabId = createdWin?.tabs?.[0]?.id;
-    const simWindowId = createdWin?.id;
-    if (!simTabId || !simWindowId) {
-      if (simWindowId) await chrome.windows.remove(simWindowId).catch(() => {});
-      throw new Error('Failed to open simulated viewport window.');
-    }
-
-    try {
-      if (activeJob !== job) throw new Error('Capture cancelled.');
-      job.windowId = simWindowId;
-      job.tabId = simTabId;
-      // When the two windows cannot fit side by side, keep the smaller
-      // progress panel over the right edge of the visible website.
-      if (panel?.id !== undefined && outerWidth > freeWidth) {
-        await chrome.windows.update(panel.id, { focused: true }).catch(() => {});
-      }
-      await waitForTabComplete(simTabId);
-      if (activeJob !== job) throw new Error('Capture cancelled.');
-      await ensureContentScriptInjected(simTabId);
-      const thumbnail = await captureThumbnailSafe(simWindowId);
-
-      const viewportOverride: Partial<CaptureViewport> = {
-        preset: options.viewportPreset,
-        simulated: true,
-        requestedWidth: targetWidth,
-      };
-
-      const resp = await chrome.tabs.sendMessage(simTabId, {
-        type: 'RUN_CAPTURE_IN_CONTENT',
-        options,
-        viewportOverride,
-      } satisfies ExtensionMessage);
-
-      if (!resp || !resp.ok || !resp.document) {
-        throw new Error(resp?.error ?? 'Simulated viewport capture failed.');
-      }
-
-      const doc = resp.document as Web2FigmaDocument;
-      if (thumbnail) doc.metadata.thumbnailDataUrl = thumbnail;
-      return doc;
-    } finally {
-      await chrome.windows.remove(simWindowId).catch(() => {});
-    }
+    const doc = typeof chrome.debugger === 'undefined' ? undefined
+      : await captureInBackgroundTab(tab.url, tab, targetWidth, options, job);
+    if (doc) return doc;
+    checkJob(job);
+    return captureInWindow(tab.url, targetWidth, request, job);
   }
 
   // Standard capture directly in the active tab
-  await ensureContentScriptInjected(tabId);
-  const thumbnail = await captureThumbnailSafe(tab.windowId);
-  if (activeJob !== job) throw new Error('Capture cancelled.');
-
-  const resp = await chrome.tabs.sendMessage(tabId, {
-    type: 'RUN_CAPTURE_IN_CONTENT',
-    options,
-  } satisfies ExtensionMessage);
-
-  if (!resp || !resp.ok || !resp.document) {
-    throw new Error(resp?.error ?? 'Website capture failed.');
+  try {
+    await ensureContentScriptInjected(tabId);
+    const thumbnail = await captureThumbnailSafe(tab.windowId);
+    checkJob(job);
+    const doc = await captureInContent(tabId, { type: 'RUN_CAPTURE_IN_CONTENT', options }, 'Website capture failed.');
+    if (thumbnail) doc.metadata.thumbnailDataUrl = thumbnail;
+    return doc;
+  } finally {
+    // Held when the user switched to another tab meanwhile.
+    await releasePage(tabId);
   }
-
-  const doc = resp.document as Web2FigmaDocument;
-  if (thumbnail) doc.metadata.thumbnailDataUrl = thumbnail;
-  return doc;
 }
 
 async function getActiveTabInfo(): Promise<ActiveTabInfo> {
@@ -223,8 +300,12 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
 
   if (msg.type === 'CAPTURE_ACTIVE_FRAME') {
     const tab = sender.tab;
-    const manualCapture = tab?.id === captureState.tabId && captureState.status === 'capturing';
+    const manualCapture = tab?.id === (activeJob?.tabId ?? captureState.tabId) && captureState.status === 'capturing';
     if (!tab?.id || sender.frameId !== 0 || (!manualCapture && !isAutomationTab(tab.id))) return false;
+    if (isPageHeld(tab.id)) {
+      screenshotPage(tab.id, 'png').then(frame => sendResponse({ frame }), error => sendResponse({ error: String(error) }));
+      return true;
+    }
     const checkActive = async () => {
       const [active] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
       if (active?.id !== tab.id || active?.url !== tab.url) throw new Error('Keep the captured tab active.');
@@ -239,12 +320,19 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
   }
 
   if (msg.type === 'SHOW_CAPTURE_WINDOW') {
-    // Only the windows that MCP automation opened for a capture, never the
-    // user's own windows.
     const tab = sender.tab;
-    if (!tab?.id || sender.frameId !== 0 || !isAutomationTab(tab.id)) return false;
-    chrome.windows.update(tab.windowId, { focused: true, state: 'normal' })
-      .then(() => sendResponse({ ok: true }), error => sendResponse({ ok: false, error: String(error) }));
+    if (!tab?.id || sender.frameId !== 0) return false;
+    const { id: tabId, windowId } = tab;
+    const automation = isAutomationTab(tabId);
+    if (!automation && (captureState.status !== 'capturing' || tabId !== (activeJob?.tabId ?? captureState.tabId))) return false;
+    void (async () => {
+      // Keep it rendering where it is. Only a window that MCP automation
+      // opened may take the focus, never the user's own.
+      if (!(await holdPage(tabId)) && automation) {
+        await chrome.windows.update(windowId, { focused: true, state: 'normal' });
+      }
+      sendResponse({ ok: true });
+    })().catch(error => sendResponse({ ok: false, error: String(error) }));
     return true;
   }
 
@@ -256,13 +344,13 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
   }
 
   if (msg.type === 'GET_CAPTURE_STATE') {
-    sendResponse({ ok: true, state: captureState });
-    return false;
+    void restored.then(() => sendResponse({ ok: true, state: captureState }));
+    return true;
   }
 
   if (msg.type === 'CLEAR_CAPTURE_STATE') {
     updateState({ status: 'idle', document: undefined, error: undefined, progress: undefined });
-    void setBadge('', '#69376F');
+    showOutcome();
     sendResponse({ ok: true });
     return false;
   }
@@ -276,14 +364,16 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
     if (sender.tab && sender.tab.id !== (activeJob?.tabId ?? captureState.tabId)) return false;
     if (captureState.status === 'idle') return false;
     updateState({ status: 'capturing', progress: msg.progress });
+    // "Completed" there still has to reach this worker.
+    if (msg.progress.stage !== 'COMPLETED' && msg.progress.stage !== 'CANCELLED') showProgress(msg.progress);
     return false;
   }
 
   if (msg.type === 'REQUEST_CAPTURE') {
-    const job: CaptureJob = {
-      panelTabId: msg.options.viewportPreset === 'current' ? undefined : sender.tab?.id,
-    };
+    const job: CaptureJob = { tabId: msg.tabId };
     activeJob = job;
+    // A recording of this same tab would show the progress note in its frames.
+    statusTabId = msg.options.recordMotion || msg.options.browserReference ? undefined : msg.tabId;
     updateState({
       status: 'capturing',
       tabId: msg.tabId,
@@ -291,9 +381,12 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
       document: undefined,
       progress: { stage: 'PREPARING', percent: 2, message: 'Starting capture...' },
     });
-    void setBadge('...', '#69376F');
+    showProgress({ stage: 'PREPARING', percent: 2, message: 'Starting capture...' });
+    // Calling any Chrome API keeps this worker alive while the page is busy.
+    const keepalive = setInterval(() => void chrome.runtime.getPlatformInfo?.(), 20_000);
 
-    runCaptureOnTab(msg, job, sender.tab?.windowId)
+    runCaptureOnTab(msg, job)
+      .finally(() => clearInterval(keepalive))
       .then((doc) => {
         if (activeJob !== job) return sendResponse({ ok: false, error: 'Capture cancelled.' });
         activeJob = undefined;
@@ -303,9 +396,10 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
           error: undefined,
           progress: { stage: 'COMPLETED', percent: 100, message: 'Capture ready!' },
         });
-        void setBadge('OK', '#16A34A');
+        statusTabId ??= msg.tabId;
+        showOutcome('done', READY_MESSAGE);
         chrome.runtime.sendMessage({ type: 'CAPTURE_READY' } satisfies ExtensionMessage).catch(() => {});
-        void showCaptureResult(msg.tabId, job.panelTabId).catch(() => {});
+        void showCaptureResult(msg.tabId).catch(() => {});
         sendResponse({ ok: true, document: doc });
       })
       .catch((err) => {
@@ -317,8 +411,10 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
           error: errorMsg,
           progress: { stage: 'ERROR', percent: 0, message: errorMsg },
         });
-        void setBadge('!', '#DC2626');
-        void showCaptureResult(msg.tabId, job.panelTabId).catch(() => {});
+        statusTabId ??= msg.tabId;
+        showOutcome('error', errorMsg);
+        chrome.runtime.sendMessage({ type: 'CAPTURE_READY' } satisfies ExtensionMessage).catch(() => {});
+        void showCaptureResult(msg.tabId).catch(() => {});
         sendResponse({ ok: false, error: errorMsg });
       });
 
@@ -332,6 +428,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
       error: undefined,
       progress: { stage: 'PREPARING', percent: 0, message: 'Select a section on the page...' },
     });
+    statusTabId = msg.tabId;
     void setBadge('SEL', '#69376F');
 
     ensureContentScriptInjected(msg.tabId)
@@ -345,7 +442,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
       .catch((err) => {
         const errorMsg = err instanceof Error ? err.message : String(err);
         updateState({ status: 'error', error: errorMsg });
-        void setBadge('!', '#DC2626');
+        showOutcome('error', errorMsg);
         sendResponse({ ok: false, error: errorMsg });
       });
 
@@ -353,56 +450,50 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
   }
 
   if (msg.type === 'SECTION_CAPTURE_COMPLETE') {
-    const winId = sender.tab?.windowId;
-    captureThumbnailSafe(winId)
-      .then((thumb) => {
-        if (thumb) msg.document.metadata.thumbnailDataUrl = thumb;
-        updateState({
-          status: 'completed',
-          document: msg.document,
-          error: undefined,
-          progress: { stage: 'COMPLETED', percent: 100, message: 'Section captured!' },
-        });
-        void setBadge('OK', '#16A34A');
-      })
-      .catch(() => {
-        updateState({
-          status: 'completed',
-          document: msg.document,
-          error: undefined,
-        });
-        void setBadge('OK', '#16A34A');
+    const tab = sender.tab;
+    statusTabId ??= tab?.id;
+    void (async () => {
+      const thumb = isPageHeld(tab?.id) ? undefined : await captureThumbnailSafe(tab?.windowId);
+      await releasePage(tab?.id);
+      if (thumb) msg.document.metadata.thumbnailDataUrl = thumb;
+      updateState({
+        status: 'completed',
+        document: msg.document,
+        error: undefined,
+        progress: { stage: 'COMPLETED', percent: 100, message: 'Section captured!' },
       });
+      showOutcome('done', READY_MESSAGE);
+    })();
     return false;
   }
 
   if (msg.type === 'SECTION_CAPTURE_ERROR') {
+    void releasePage(sender.tab?.id);
     updateState({ status: 'error', error: msg.error });
-    void setBadge('!', '#DC2626');
+    showOutcome('error', msg.error);
     return false;
   }
 
   if (msg.type === 'SECTION_PICKER_CANCELLED') {
     updateState({ status: 'idle', error: undefined, progress: undefined });
-    void setBadge('', '#69376F');
+    showOutcome();
     return false;
   }
 
   if (msg.type === 'CANCEL_CAPTURE') {
-    const targetTabId = activeJob?.tabId ?? msg.tabId ?? captureState.tabId;
-    const panelTabId = activeJob?.panelTabId;
+    // The popup sends the tab it was reopened on, which may be another one.
+    const targetTabId = activeJob?.tabId ?? captureState.tabId ?? msg.tabId;
     if (activeJob?.windowId !== undefined) void chrome.windows.remove(activeJob.windowId).catch(() => {});
-    activeJob = undefined;
-    updateState({ status: 'idle', error: undefined, progress: undefined });
-    if (panelTabId !== undefined && msg.tabId !== undefined) {
-      void showCaptureResult(msg.tabId, panelTabId).catch(() => {});
-    }
-    void setBadge('', '#69376F');
     if (typeof targetTabId === 'number' && targetTabId >= 0) {
       chrome.tabs
         .sendMessage(targetTabId, { type: 'CONTENT_CANCEL_CAPTURE' } satisfies ExtensionMessage)
         .catch(() => {});
     }
+    if (activeJob?.temporaryTab) void chrome.tabs.remove(activeJob.tabId).catch(() => {});
+    else void releasePage(targetTabId);
+    activeJob = undefined;
+    updateState({ status: 'idle', error: undefined, progress: undefined });
+    showOutcome();
     sendResponse({ ok: true });
     return false;
   }

@@ -8,6 +8,7 @@ import {
 } from '@web2figma/shared-schema';
 import { checkUrlAccessibility, VIEWPORT_PRESET_WIDTHS, type ExtensionMessage } from '../utils/messages.js';
 import { captureThumbnailSafe, ensureContentScriptInjected } from './tabs.js';
+import { holdPage, releasePage } from './pageControl.js';
 
 /** An error with a bridge error code, sent back to the MCP server. */
 export class AutomationError extends Error {
@@ -155,7 +156,7 @@ async function closeWindow(windowId: number): Promise<void> {
   await rememberWindow(windowId, false).catch(() => {});
 }
 
-async function fitWidth(windowId: number, tabId: number, width: number): Promise<{ width: number; height: number }> {
+export async function fitWidth(windowId: number, tabId: number, width: number): Promise<{ width: number; height: number }> {
   let viewport = await measureViewport(tabId);
   // Display scaling rounds window sizes, so a few passes may be needed.
   for (let i = 0; i < 4 && viewport.width && Math.abs(viewport.width - width) > 1; i += 1) {
@@ -309,6 +310,10 @@ export async function automationCapture(
       checkUrl(url);
       await ensureContentScriptInjected(tabId);
       viewport = await fitWidth(opened.windowId, tabId, width);
+      // Wider than the screen: lay the page out at the width all the same.
+      if (Math.abs(viewport.width - width) > 1 && await holdPage(tabId, { width, height: params.height ?? 900 })) {
+        viewport = await measureViewport(tabId);
+      }
       thumbnailWindow = opened.windowId;
     }
 
@@ -338,6 +343,7 @@ export async function automationCapture(
     clearTimeout(deadlineTimer);
     progressListeners.delete(ctx.automationId);
     if (activeCapture === current) activeCapture = null;
+    await releasePage(current.tabId);
     if (windowId !== undefined) await closeWindow(windowId);
   }
 }

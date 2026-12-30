@@ -39,14 +39,14 @@ function makeRawBase(id: string): RawElementNode {
   } as RawElementNode;
 }
 
-function convert(root: RawElementNode) {
+function convert(root: RawElementNode, assets = {}) {
   const doc = makeMinimalValidDoc();
   return convertCaptureToDesign({
     captureVersion: '1.0.0', capturedAt: new Date().toISOString(), url: 'https://example.com',
     domain: 'example.com', title: 'Fixture', mode: 'full-page',
     viewport: { preset: 'desktop', width: 390, height: 844, devicePixelRatio: 1, simulated: false },
     pageDimensions: { width: 390, height: 4000, originX: 0, originY: 0 },
-    options: DEFAULT_CAPTURE_OPTIONS, root, assets: {}, fontsDetected: [], warnings: [],
+    options: DEFAULT_CAPTURE_OPTIONS, root, assets, fontsDetected: [], warnings: [],
     stats: { ...doc.stats, totalElements: 1, textNodes: 1, imageNodes: 0, svgNodes: 0, unsupportedElements: 0,
       missingAssets: 0, embeddedAssets: 0, durationMs: 1, truncated: false } as never,
   }).root;
@@ -146,5 +146,37 @@ describe('1.8.22 loaded images under skeletons', () => {
     restore();
     expect(logo.style.opacity).toBe('0');
     expect(skel.style.display).toBe('');
+  });
+});
+
+describe('pictures and shapes in a box', () => {
+  const box = { width: 200, height: 50, right: 200, bottom: 50 };
+
+  it.each(['fill', 'contain'])('keeps the proportions of an SVG logo in a wider <img>, object-fit %s (Webflow)', (objectFit) => {
+    const svgMarkup = '<svg width="100" height="50" viewBox="0 0 100 50"><path d="M0 0h100v50z"/></svg>';
+    const img = raw('logo', { tag: 'img', media: { kind: 'img', assetId: 'a', objectFit } as never }, box);
+    const root = convert(raw('root', { tag: 'body', children: [img] }, { width: 390, height: 400 }),
+      { a: { id: 'a', kind: 'svg', status: 'inline-svg', mimeType: 'image/svg+xml', svgMarkup } });
+    const logo = find(root, 'logo')!;
+    expect(logo).toMatchObject({ type: 'VECTOR', width: 200, height: 50 });
+    expect(logo.svgMarkup).toContain('viewBox="-50 0 200 50" width="200" height="50"');
+    expect(logo.svgAssetId).toBeUndefined();
+  });
+
+  it('makes a border of a ring shadow round an empty button (Mailchimp)', () => {
+    const boxShadow = 'rgb(35, 30, 21) 0px 0px 0px 1px';
+    const button = (backgroundColor: string) => find(convert(raw('root', { tag: 'body', children: [
+      raw('b', { visual: { ...makeRawBase('b').visual, boxShadow, backgroundColor }, children: [leaf('t', 'No thank you', 0)] }, box)] }, { width: 390, height: 400 })), 'b')!;
+    expect(button('rgba(0, 0, 0, 0)')).toMatchObject({ effects: [], strokes: [{ weight: 1, align: 'OUTSIDE' }] });
+    expect(button('rgb(255, 255, 255)')).toMatchObject({ effects: [{ type: 'DROP_SHADOW', spread: 1 }], strokes: [] });
+  });
+
+  it('draws nothing for a clipped box without a paint', () => {
+    const shape = (backgroundColor: string) => {
+      const visual = { ...makeRawBase('x').visual, clipPath: 'polygon(0px 0px, 100% 0px, 50% 100%)', backgroundColor };
+      return JSON.stringify(convert(raw('root', { tag: 'body', children: [raw('x', { visual }, box)] }, { width: 390, height: 400 })));
+    };
+    expect(shape('rgba(0, 0, 0, 0)')).not.toContain('Shape');
+    expect(shape('rgb(255, 0, 0)')).toContain('rgb(255,0,0)');
   });
 });

@@ -254,7 +254,8 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
     document.body.style.overflowX = 'hidden';
     try {
       const design = await executeWebsiteCapture({ options, machine: new CaptureStateMachine() });
-      expect(design.root).toMatchObject({ width: 1440, clipping: false });
+      // 1.8.24: the page crops like the browser window; the outside card stays a layer.
+      expect(design.root).toMatchObject({ width: 1440, clipping: true });
       expect(findNode(design.root, n => n.text === 'Outside card')).toBeDefined();
       expect(findNode(design.root, n => n.id.startsWith('browser-'))).toBeUndefined();
       const viewport = await executeWebsiteCapture({
@@ -930,7 +931,7 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
   });
 
   it('[v1.3.0 Heavy Animations & Tipalti fidelity] settles WAAPI finite entrances, pauses infinite marquees, locks scroll-revealed AOS/Framer sections without exposing hidden menus, unwraps <picture>, and handles planar matrix3d', async () => {
-    expect(APP_VERSION).toBe('1.8.23');
+    expect(APP_VERSION).toBe('1.8.24');
     expect(SCHEMA_VERSION).toBe('1.1.0');
     expect(DEFAULT_CAPTURE_OPTIONS.maxScrollSteps).toBeGreaterThanOrEqual(45);
 
@@ -1160,8 +1161,8 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
       machine: new CaptureStateMachine(),
     });
 
-    // Root frame stays unclipped so horizontal carousel cards remain visible in Figma!
-    expect(design.root.clipping).toBe(false);
+    // 1.8.24: the page frame crops at its edge like the browser window, and every card stays a layer.
+    expect(design.root.clipping).toBe(true);
     expect(design.root.width).toBe(1440);
     expect(findNode(design.root, n => n.text === 'Card 9')).toBeDefined();
 
@@ -1539,10 +1540,11 @@ describe('Web2Figma v1.2.0 P0/P1/P2 Root-Cause Regression Tests', () => {
     expect(triNode?.svgMarkup).toContain('points="0,0 40,0 20,20"');
     expect(triNode?.svgMarkup).toContain('rgb(255,189,1)');
 
-    // Clipped <img> carries clipMaskSvg & Figma plugin creates an `isMask = true` vector mask group!
+    // A clipped <img> sits behind a vector mask, in the clipboard and in the plugin alike.
     const clippedImgNode = findNode(design.root, (n) => n.metadata?.sourceId === 'clip-photo');
     expect(clippedImgNode?.type).toBe('IMAGE');
-    expect(clippedImgNode?.clipMaskSvg).toContain('<polygon');
+    const clipFrame = findNode(design.root, (n) => n.children.some((c) => c.id === clippedImgNode?.id));
+    expect(clipFrame?.children[0]).toMatchObject({ type: 'VECTOR', isMask: true, svgMarkup: expect.stringContaining('<polygon') });
 
     // filter: drop-shadow -> native DROP_SHADOW effect, outline -> OUTSIDE stroke!
     const cardNode = findNode(design.root, (n) => n.metadata?.sourceId === 'shadow-outline-card');

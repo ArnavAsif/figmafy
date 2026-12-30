@@ -126,16 +126,82 @@ function spills(node: DesignNode, top: number, bottom: number): boolean {
   return !node.clipping && node.children.some(c => spills(c, top - node.y, bottom - node.y));
 }
 
+/** A picture that a lazy slide never loaded: a 1×1 placeholder and nothing else. */
+function pending(node: DesignNode): boolean {
+  let empty = false, content = false;
+  (function walk(n: DesignNode) {
+    if (n.text?.trim()) content = true;
+    for (const fill of n.fills) {
+      if (fill.type !== 'IMAGE') continue;
+      if (fill.naturalWidth !== undefined && fill.naturalWidth <= 2) empty = true; else content = true;
+    }
+    n.children.forEach(walk);
+  })(node);
+  return empty && !content;
+}
+
+/**
+ * A slider that moved on while the capture was elsewhere can stand at a slide
+ * whose picture never loaded (Prothom Alo). Show a loaded slide in its place,
+ * and leave the empty ones out.
+ */
+function skipPending(track: DesignNode, items: Placed[], width: number): Placed[] {
+  const loaded = items.filter(i => !pending(i.node));
+  if (!loaded.length || loaded.length === items.length) return items;
+  for (const item of items) {
+    if (loaded.includes(item) || hidden(item, width)) continue;
+    const other = loaded.find(i => hidden(i, width));
+    if (!other) continue;
+    const shift = item.left - other.left;
+    for (const [moved, by] of [[other, shift], [item, -shift]] as const) {
+      moved.node.x += by; moved.left += by; moved.right += by;
+    }
+    if (track.layoutMode !== 'NONE') track.layoutMode = 'NONE';
+  }
+  removeOthers(track, items, loaded);
+  return loaded;
+}
+
+interface Box { x: number; y: number; right: number; bottom: number }
+
+/** The area that text, pictures and shapes of `node` paint inside `box` (page coordinates). */
+function painted(node: DesignNode, x: number, y: number, box: Box): number {
+  const own = { x: Math.max(box.x, x), y: Math.max(box.y, y), right: Math.min(box.right, x + node.width), bottom: Math.min(box.bottom, y + node.height) };
+  const area = Math.max(0, own.right - own.x) * Math.max(0, own.bottom - own.y);
+  if (node.opacity === 0 || (node.clipping && !area)) return 0;
+  if (!node.children.length) return node.type === 'FRAME' && !node.fills.length ? 0 : area;
+  const inner = node.clipping ? own : box;
+  return node.children.reduce((sum, child) => sum + painted(child, x + child.x, y + child.y, inner), 0);
+}
+
 /** Unclips carousels in place; returns how many were revealed. */
 export function revealCarousels(root: DesignNode): number {
   let revealed = 0;
-  const visit = (node: DesignNode, absX: number, ancestors: Array<{ node: DesignNode; absX: number }>) => {
+  // Cards let out of their box must not run over a column that stands beside it.
+  const blocked = (node: DesignNode, absX: number, absY: number, cards: number, chain: Array<{ node: DesignNode; absX: number; absY: number }>) => {
+    const box = { x: absX + node.width, y: absY, right: Math.min(absX + node.width + cards, root.width), bottom: absY + node.height };
+    if (box.right - box.x < 40) return false;
+    let covered = 0, inside = node;
+    for (const up of chain) {
+      for (const child of up.node.children) {
+        if (child === inside) continue;
+        const x = up.absX + child.x, y = up.absY + child.y;
+        // A backdrop behind the whole slider is no neighbour.
+        if (!child.children.length && x <= absX + 1 && x + child.width >= box.right - 1) continue;
+        covered += painted(child, x, y, box);
+      }
+      inside = up.node;
+    }
+    return covered > 0.12 * (box.right - box.x) * (box.bottom - box.y);
+  };
+  const visit = (node: DesignNode, absX: number, absY: number, ancestors: Array<{ node: DesignNode; absX: number; absY: number }>) => {
     if (node.clipping && node.type !== 'TEXT' && node.children.length) {
       const found = findRow(node);
-      const items = found ? originals(found.items, node.width) : [];
+      const items = found ? originals(skipPending(found.track, found.items, node.width), node.width) : [];
+      const off = items.filter(i => hidden(i, node.width)).reduce((sum, i) => sum + i.right - i.left, 0);
       // Only when a card of its own is cut off: a marquee repeats what
       // already shows, and stays as the visitor sees it.
-      if (found && items.some(i => hidden(i, node.width))) {
+      if (found && off && !blocked(node, absX, absY, off, ancestors)) {
         removeOthers(found.track, found.items, items);
         wrapLeft(found.track, items, node.width);
         const left = Math.min(0, ...items.map(i => i.left));
@@ -157,9 +223,9 @@ export function revealCarousels(root: DesignNode): number {
         revealed++;
       }
     }
-    const chain = [{ node, absX }, ...ancestors];
-    for (const child of node.children) visit(child, absX + child.x, chain);
+    const chain = [{ node, absX, absY }, ...ancestors];
+    for (const child of node.children) visit(child, absX + child.x, absY + child.y, chain);
   };
-  visit(root, 0, []);
+  visit(root, 0, 0, []);
   return revealed;
 }

@@ -1,5 +1,5 @@
 import { editableCaptureOptions, restoreCaptureOptions } from './captureOptions.js';
-import { openCaptureWindow, workArea, type CaptureLaunch } from './captureWindow.js';
+import { workArea } from './captureWindow.js';
 import { NumberField } from './components/NumberField.js';
 import { hasPageMotion, startVisualCapture } from './visualCapture.js';
 import { useEffect, useRef, useState } from 'react';
@@ -51,18 +51,17 @@ const VIEWPORT_OPTIONS: Array<{ id: ViewportPreset; label: string; icon: typeof 
   { id: 'custom', label: 'Custom', icon: Ruler },
 ];
 
-export function App({ launch }: { launch?: CaptureLaunch }) {
+export function App() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [showSettings, setShowSettings] = useState(false);
-  const [tabInfo, setTabInfo] = useState<ActiveTabInfo | null>(launch?.tabInfo ?? null);
-  const [options, setOptions] = useState<CaptureOptions>(launch?.options ?? DEFAULT_CAPTURE_OPTIONS);
-  const [status, setStatus] = useState<StoredCaptureState['status']>(launch ? 'capturing' : 'idle');
+  const [tabInfo, setTabInfo] = useState<ActiveTabInfo | null>(null);
+  const [options, setOptions] = useState<CaptureOptions>(DEFAULT_CAPTURE_OPTIONS);
+  const [status, setStatus] = useState<StoredCaptureState['status']>('idle');
   const [progress, setProgress] = useState<CaptureProgressEvent | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [capturedDoc, setCapturedDoc] = useState<Web2FigmaDocument | null>(null);
 
   const visualController = useRef<AbortController | null>(null);
-  const started = useRef(false);
   const canRecord = options.viewportPreset === 'current' &&
     (options.mode === 'full-page' || options.mode === 'visible-viewport');
 
@@ -76,7 +75,7 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
     chrome.storage.local
       .get([STORAGE_OPTIONS_KEY, STORAGE_THEME_KEY])
       .then((res) => {
-        if (!launch && res[STORAGE_OPTIONS_KEY]) {
+        if (res[STORAGE_OPTIONS_KEY]) {
           const merged = restoreCaptureOptions(res[STORAGE_OPTIONS_KEY]);
           // Automatically upgrade legacy v1.0-v1.7 default limits so existing users capture 100% of long pages
           if ([4000, 12000].includes(merged.maxNodes)) merged.maxNodes = DEFAULT_CAPTURE_OPTIONS.maxNodes;
@@ -92,14 +91,14 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
       })
       .catch(() => {});
 
-    if (!launch) chrome.runtime
+    chrome.runtime
       .sendMessage({ type: 'GET_ACTIVE_TAB_INFO' } satisfies ExtensionMessage)
       .then((resp) => {
         if (resp?.ok && resp.info) setTabInfo(resp.info);
       })
       .catch(() => {});
 
-    if (!launch) chrome.runtime
+    chrome.runtime
       .sendMessage({ type: 'GET_CAPTURE_STATE' } satisfies ExtensionMessage)
       .then((resp) => {
         if (resp?.ok && resp.state) {
@@ -121,13 +120,16 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
         setProgress(msg.progress.stage === 'COMPLETED'
           ? { ...msg.progress, message: 'Receiving captured layers and images...' }
           : msg.progress);
-      } else if (msg.type === 'CAPTURE_READY' && !launch && !visualController.current) {
+      } else if (msg.type === 'CAPTURE_READY' && !visualController.current) {
         // The popup may have reopened in the middle of a full-page capture.
         chrome.runtime.sendMessage({ type: 'GET_CAPTURE_STATE' } satisfies ExtensionMessage)
           .then(({ state }) => {
             if (state?.document && state.status === 'completed') {
               setCapturedDoc(state.document);
               setStatus('completed');
+            } else if (state?.status === 'error') {
+              setStatus('error');
+              setError(state.error ?? 'Capture failed.');
             }
           }).catch(() => {});
       } else if (msg.type === 'SECTION_CAPTURE_COMPLETE') {
@@ -140,10 +142,6 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
       }
     };
     chrome.runtime.onMessage.addListener(listener);
-    if (launch && !started.current) {
-      started.current = true;
-      void handleStartCapture();
-    }
     return () => chrome.runtime.onMessage.removeListener(listener);
   }, []);
 
@@ -193,16 +191,15 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
     setStatus('capturing');
     setProgress({ stage: 'PREPARING', percent: 3, message: 'Starting capture...' });
 
-    // A current-tab capture never changes windows. Keep its toolbar popup.
-    if (!launch && options.viewportPreset !== 'current') {
-      try {
-        await openCaptureWindow({ tabInfo, options });
-        window.close();
-      } catch (err) {
+    // Other widths are captured in a tab of their own, which needs website
+    // access. Chrome only asks during this click, and only the first time.
+    if (options.viewportPreset !== 'current') {
+      const granted = await chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false);
+      if (!granted) {
         setStatus('error');
-        setError(err instanceof Error ? err.message : 'Unable to open capture window.');
+        setError('Capturing at another width needs website access. Click Capture Website again and choose Allow.');
+        return;
       }
-      return;
     }
 
     const controller = new AbortController();
@@ -368,8 +365,8 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
               <h2>
                 <span>Viewport width</span>
                 {options.viewportPreset !== 'current' && (
-                  <span className="badge warn" title="A temporary window will open at the selected width">
-                    Temporary window
+                  <span className="badge warn" title="The page opens at the selected width in a background tab, which closes when the capture is done">
+                    Background tab
                   </span>
                 )}
                 {options.viewportPreset === 'current' && tabInfo?.windowWidth && <small>{tabInfo.windowWidth}px</small>}
@@ -408,6 +405,13 @@ export function App({ launch }: { launch?: CaptureLaunch }) {
               )}
 
             </section>
+
+            {options.viewportPreset !== 'current' && (
+              <p className="hint-text" style={{ marginTop: 0 }}>
+                You can keep working in other tabs and apps. The Figmafy icon shows the progress. Chrome shows a
+                &quot;started debugging&quot; bar until the capture is done; leave it open.
+              </p>
+            )}
 
             {canRecord && options.motionMode !== 'off' && (
               <p className="hint-text" style={{ marginTop: 0 }}>

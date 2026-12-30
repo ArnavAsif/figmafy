@@ -331,6 +331,9 @@ export function mapLayout(raw: RawElementNode, options: CaptureOptions): MappedL
     return baseNone;
   }
 
+  // Auto Layout spaces turned layers by the box around them, not their own.
+  if (raw.children.some(child => child.geometry.rotation && Math.abs(child.geometry.rotation % 180) > 0.5)) return baseNone;
+
   // Handle CSS Flexbox
   if (display === 'flex' || display === 'inline-flex') {
     // Nothing to distribute if the container only has absolute children.

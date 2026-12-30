@@ -689,6 +689,14 @@ export function parseRepeatingGradientDashedBorder(
   };
 }
 
+/** The parts of a gradient, without the colour space Tailwind 4 adds: `to top in oklab`. */
+function gradientArgs(inner: string): string[] {
+  const args = splitTopLevelCommas(inner);
+  const first = args[0]?.replace(/(^|\s)in\s+[a-z][\w-]*(\s+(shorter|longer|increasing|decreasing)\s+hue)?(?=\s|$)/i, ' ').trim();
+  if (first === undefined) return args;
+  return first ? [first, ...args.slice(1)] : args.slice(1);
+}
+
 /**
  * Parses a single CSS gradient token (`linear-gradient(...)` or `radial-gradient(...)`).
  */
@@ -697,7 +705,7 @@ export function parseSingleCssGradient(layer: string, box?: { width: number; hei
   const linearMatch = /^(repeating-)?linear-gradient\(([\s\S]+)\)$/i.exec(trimmed);
   if (linearMatch && linearMatch[2]) {
     const isRepeating = Boolean(linearMatch[1]);
-    const args = splitTopLevelCommas(linearMatch[2]);
+    const args = gradientArgs(linearMatch[2]);
     if (args.length < 2) return null;
 
     // Never stretch tiny repeating px patterns (e.g. `repeating-linear-gradient(90deg, ... 3px, ... 6px)`
@@ -721,6 +729,13 @@ export function parseSingleCssGradient(layer: string, box?: { width: number; hei
       stopStartIdx = 1;
     }
 
+    // `to top right` aims so that the middle colour runs through the other two corners.
+    const corner = /^to\s+(?:(top|bottom)\s+(left|right)|(left|right)\s+(top|bottom))$/i.exec(args[0]!.trim());
+    if (corner && box && box.width > 0 && box.height > 0) {
+      const down = /bottom/i.test(corner[0]) ? 1 : -1;
+      const right = /right/i.test(corner[0]) ? 1 : -1;
+      angleDeg = (Math.atan2(right * box.height, -down * box.width) * 180) / Math.PI;
+    }
     const rad = (angleDeg * Math.PI) / 180;
     const length = box && Math.abs(box.width * Math.sin(rad)) + Math.abs(box.height * Math.cos(rad));
     const stops = parseColorStops(args.slice(stopStartIdx), length);
@@ -728,7 +743,7 @@ export function parseSingleCssGradient(layer: string, box?: { width: number; hei
       return {
         type: 'GRADIENT_LINEAR',
         gradientStops: stops,
-        gradientTransform: cssAngleToFigmaMatrix(angleDeg),
+        gradientTransform: linearTransform(rad, length, box) ?? cssAngleToFigmaMatrix(angleDeg),
         visible: true,
       };
     }
@@ -736,20 +751,18 @@ export function parseSingleCssGradient(layer: string, box?: { width: number; hei
 
   const radialMatch = /^(?:repeating-)?radial-gradient\(([\s\S]+)\)$/i.exec(trimmed);
   if (radialMatch && radialMatch[1]) {
-    const args = splitTopLevelCommas(radialMatch[1]);
+    const args = gradientArgs(radialMatch[1]);
     if (args.length < 2) return null;
 
-    // Skip shape/position descriptor if first arg is not a color
-    const firstIsColor = parseCssColor(args[0]!.split(/\s+/)[0]) !== null;
-    const stops = parseColorStops(firstIsColor ? args : args.slice(1));
+    // The first argument can describe the shape, its size and its centre.
+    const firstIsColor = parseCssColor(args[0]) !== null || isColorStop(args[0]!);
+    const shape = radialShape(firstIsColor ? '' : args[0]!, box);
+    const stops = parseColorStops(firstIsColor ? args : args.slice(1), shape.length);
     if (stops.length >= 2) {
       return {
         type: 'GRADIENT_RADIAL',
         gradientStops: stops,
-        gradientTransform: [
-          [1, 0, 0],
-          [0, 1, 0],
-        ],
+        gradientTransform: shape.transform,
         visible: true,
       };
     }
@@ -758,7 +771,7 @@ export function parseSingleCssGradient(layer: string, box?: { width: number; hei
   // conic-gradient([from angle] [at cx cy], stop1, stop2, ...) -> Native Figma GRADIENT_ANGULAR!
   const conicMatch = /^(?:repeating-)?conic-gradient\(([\s\S]+)\)$/i.exec(trimmed);
   if (conicMatch && conicMatch[1]) {
-    const args = splitTopLevelCommas(conicMatch[1]);
+    const args = gradientArgs(conicMatch[1]);
     if (args.length < 2) return null;
 
     let fromAngleDeg = 0;
@@ -777,13 +790,95 @@ export function parseSingleCssGradient(layer: string, box?: { width: number; hei
       return {
         type: 'GRADIENT_ANGULAR',
         gradientStops: stops,
-        gradientTransform: cssAngleToFigmaMatrix(fromAngleDeg),
+        gradientTransform: conicTransform(fromAngleDeg, firstArg, box),
         visible: true,
       };
     }
   }
 
   return null;
+}
+
+function isColorStop(arg: string): boolean {
+  return parseCssColor(arg.trim().replace(/(\s+-?[\d.]+(px|%)?)+$/, '')) !== null;
+}
+
+type Matrix = GradientPaint['gradientTransform'];
+
+/** The centre an `at x y` part gives, in px of the box. */
+function gradientCentre(descriptor: string, width: number, height: number): [number, number] {
+  const at = /(?:^|\s)at\s+(.+)$/i.exec(descriptor)?.[1]?.trim().toLowerCase().split(/\s+(?![^(]*\))/) ?? [];
+  const named = (token: string) => ({ left: '0%', top: '0%', center: '50%', right: '100%', bottom: '100%' } as Record<string, string>)[token] ?? token;
+  // Keywords can come in either order: `at top left`.
+  if (/^(top|bottom)$/.test(at[0] ?? '') || /^(left|right)$/.test(at[1] ?? '')) at.splice(0, 2, at[1] ?? 'center', at[0]!);
+  const read = (token: string | undefined, whole: number) => {
+    const value = parseFloat(named(token ?? 'center'));
+    if (!Number.isFinite(value)) return whole / 2;
+    return named(token ?? 'center').endsWith('%') ? (value / 100) * whole : value;
+  };
+  return [read(at[0], width), read(at[1], height)];
+}
+
+const r4 = (value: number) => Number(value.toFixed(6));
+
+/** Figma's radial gradient, moved and stretched to the ellipse CSS describes. */
+function radialShape(descriptor: string, box?: { width: number; height: number }): { transform: Matrix; length?: number } {
+  const { width, height } = box && box.width > 0 && box.height > 0 ? box : { width: 1, height: 1 };
+  const [cx, cy] = gradientCentre(descriptor, width, height);
+  const form = descriptor.replace(/(?:^|\s)at\s.+$/i, '').trim().toLowerCase();
+  const lengths = form.split(/\s+/).filter(token => /^-?[\d.]+(px|%)?$/.test(token));
+  const near = (centre: number, whole: number) => Math.min(Math.abs(centre), Math.abs(whole - centre));
+  const far = (centre: number, whole: number) => Math.max(Math.abs(centre), Math.abs(whole - centre));
+  const pick = /closest/.test(form) ? near : far;
+  let rx = pick(cx, width);
+  let ry = pick(cy, height);
+  const size = (token: string, whole: number) => token.endsWith('%') ? (parseFloat(token) / 100) * whole : parseFloat(token);
+  if (lengths.length && (box || lengths.every(token => token.endsWith('%')))) {
+    rx = size(lengths[0]!, width);
+    ry = lengths[1] ? size(lengths[1], height) : rx;
+  } else if (/circle/.test(form)) {
+    rx = ry = /side/.test(form) ? (/closest/.test(form) ? Math.min(rx, ry) : Math.max(rx, ry)) : Math.hypot(rx, ry);
+  } else if (!/side/.test(form)) {
+    // Through the corner, with the proportions of the ellipse that touches the sides.
+    rx *= Math.SQRT2;
+    ry *= Math.SQRT2;
+  }
+  rx = Math.max(rx, width * 1e-4);
+  ry = Math.max(ry, height * 1e-4);
+  const sx = (0.5 * width) / rx;
+  const sy = (0.5 * height) / ry;
+  return {
+    transform: [[r4(sx), 0, r4(0.5 - (sx * cx) / width)], [0, r4(sy), r4(0.5 - (sy * cy) / height)]],
+    ...(box && { length: rx }),
+  };
+}
+
+/** A slanted gradient runs from corner to corner of its box, in the box's own proportions. */
+function linearTransform(rad: number, length?: number, box?: { width: number; height: number }): Matrix | undefined {
+  if (!box || !length) return undefined;
+  const x = Math.sin(rad) / length;
+  const y = -Math.cos(rad) / length;
+  const { width, height } = box;
+  // Across the gradient nothing changes, so any step works that keeps the matrix solid.
+  return [
+    [r4(x * width), r4(y * height), r4(0.5 - (x * width + y * height) / 2)],
+    [r4(-y * width), r4(x * height), r4(0.5 - (x * height - y * width) / 2)],
+  ];
+}
+
+/** Figma's angular gradient, which starts at 3 o'clock, turned to where CSS starts. */
+function conicTransform(fromDeg: number, descriptor: string, box?: { width: number; height: number }): Matrix {
+  if (!box || !(box.width > 0 && box.height > 0)) return cssAngleToFigmaMatrix(fromDeg);
+  const { width, height } = box;
+  const [cx, cy] = gradientCentre(descriptor, width, height);
+  const turn = ((90 - fromDeg) * Math.PI) / 180;
+  const unit = 1 / Math.min(width, height);
+  const cos = Math.cos(turn) * unit;
+  const sin = Math.sin(turn) * unit;
+  return [
+    [r4(cos * width), r4(-sin * height), r4(0.5 - cos * cx + sin * cy)],
+    [r4(sin * width), r4(cos * height), r4(0.5 - sin * cx - cos * cy)],
+  ];
 }
 
 /**

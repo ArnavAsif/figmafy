@@ -43,6 +43,13 @@ export interface StoredCaptureState {
   updatedAt: number;
 }
 
+/** What the website shows about a running capture (see content/statusPill). */
+export interface CaptureStatusNote {
+  state: 'running' | 'done' | 'error';
+  percent: number;
+  message: string;
+}
+
 export interface McpAutomationSettings {
   enabled: boolean;
   /** 'auto' tries every Figmafy port (3847-3850). */
@@ -97,8 +104,11 @@ export type ExtensionMessage =
   /** Background -> offscreen page: copy a design JSON as Figma paste data. */
   | { type: 'OFFSCREEN_COPY_FIGMA'; document: string }
   | { type: 'CAPTURE_ACTIVE_FRAME' }
-  /** Content -> background: bring a covered MCP capture window back to the front. */
+  /** Background -> content: show capture progress on the page, or remove it. */
+  | { type: 'CAPTURE_STATUS'; note?: CaptureStatusNote }
+  /** Content -> background: the page is hidden; keep it rendering or bring its window to the front. */
   | { type: 'SHOW_CAPTURE_WINDOW' }
+  /** Background -> popup: a capture finished or failed. */
   | { type: 'CAPTURE_READY' }
   | { type: 'PING_CONTENT' }
   | { type: 'GET_ACTIVE_TAB_INFO' }

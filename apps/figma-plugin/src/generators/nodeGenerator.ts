@@ -563,9 +563,10 @@ function positionChildInsideParent(
 ): void {
   let targetX = childSchema.x * scale;
   let targetY = childSchema.y * scale;
-  // CSS clip shapes rotate around the viewport center. Figma x/y refer
-  // to the transformed local origin, just as in the native clipboard.
-  if (childSchema.type === 'VECTOR' && childSchema.clipping && childSchema.rotation) {
+  if (childSchema.isMask && 'isMask' in childScene) childScene.isMask = true;
+  // CSS turns a box around its center. Figma x/y refer to the
+  // transformed local origin, just as in the native clipboard.
+  if (childSchema.rotation) {
     const angle = childSchema.rotation * Math.PI / 180;
     const c = Math.cos(angle), s = Math.sin(angle);
     targetX += ((1 - c) * childSchema.width + s * childSchema.height) * scale / 2;

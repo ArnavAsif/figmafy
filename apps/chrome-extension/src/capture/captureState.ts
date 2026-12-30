@@ -114,7 +114,10 @@ export function settleScrollTransforms<T extends { vertical: boolean; initial?: 
     if (recorded.initial !== undefined) {
       // On the first screen: the pose before the sweep is what the visitor sees.
       // A paused page can leave it where the sweep ended (Docker's hero copy -48px).
-      if (current !== recorded.initial) target = recorded.initial;
+      // A page still starting up can finish its entrance during the sweep: an
+      // element now closer to its place has arrived there.
+      const now = deviationOf(current), then = deviationOf(recorded.initial);
+      if (current !== recorded.initial && !(now !== null && then !== null && now < then)) target = recorded.initial;
     } else if (recorded.vertical) {
       const pose = settled(recorded);
       const now = deviationOf(current);
@@ -192,12 +195,28 @@ export function restorePinnedState(snapshot: PinnedSnapshot): () => void {
   return () => restores.reverse().forEach(restore => restore());
 }
 
+/** Slides of a crossfade lie on top of each other: only one of them shows at a time. */
+export function takesTurns(el: HTMLElement): boolean {
+  const own = el.getBoundingClientRect();
+  const area = own.width * own.height;
+  return Array.from(el.parentElement?.children ?? []).some(other => {
+    if (other === el || !(other instanceof HTMLElement)) return false;
+    const r = other.getBoundingClientRect();
+    const shared = Math.max(0, Math.min(own.right, r.right) - Math.max(own.left, r.left)) *
+      Math.max(0, Math.min(own.bottom, r.bottom) - Math.max(own.top, r.top));
+    return shared > area * 0.5 && other.localName === el.localName;
+  });
+}
+
+/** The strongest opacity each scroll-faded element had while it was on screen. */
+export const peakOpacity = new WeakMap<HTMLElement, number>();
+
 // Scroll handlers can replace even inline !important styles after the sweep.
 // Recover the visible pose only for observed elements that faded out again.
 export function recoverScrollPoses(poses: ReadonlyMap<HTMLElement, string>): () => void {
   const restores: Array<() => void> = [];
   for (const [el, transform] of poses) {
-    if (!el.isConnected || !(parseFloat(el.style.opacity) <= 0.05) ||
+    if (!el.isConnected || !(parseFloat(el.style.opacity) < Math.min(0.75, (peakOpacity.get(el) ?? 1) - 0.1)) || takesTurns(el) ||
         isInsideGenuinelyHiddenContext(el) || el.closest('[aria-roledescription="slide"], [inert]')) continue;
     for (const [key, value] of [['opacity', '1'], ['transform', transform]] as const) {
       const old = el.style.getPropertyValue(key);
@@ -243,6 +262,13 @@ export function lockScrollRevealedElements(
       const priority = el.style.getPropertyPriority('transform');
       transforms.push(() => el.style.setProperty('transform', transform, priority));
       el.style.setProperty('transform', 'none', 'important');
+    }
+    // The same entrance written with the separate `translate` property.
+    if (wasHidden && before.translate && before.translate !== 'none') {
+      const translate = el.style.getPropertyValue('translate');
+      const priority = el.style.getPropertyPriority('translate');
+      transforms.push(() => el.style.setProperty('translate', translate, priority));
+      el.style.setProperty('translate', 'none', 'important');
     }
   };
 
@@ -303,6 +329,86 @@ function slidesByTranslate(anim: Animation): boolean {
   }
 }
 
+type TimelineClass = (new () => AnimationTimeline) | undefined;
+
+/**
+ * CSS animations tied to scrolling (`animation-timeline`). One bound to an
+ * element's way through the window (`view()`) fades it in and out again, so
+ * away from the window it is invisible: it is held where it stands mid-window,
+ * or as near to that as the page can scroll. One bound to the page's scroll keeps following it, back to
+ * the top. Returns the animations handled here.
+ */
+function settleScrollTimelines(restores: Array<() => void>): Set<Animation> {
+  const handled = new Set<Animation>();
+  const { ViewTimeline: View, ScrollTimeline: Scroll } = globalThis as { ViewTimeline?: TimelineClass; ScrollTimeline?: TimelineClass };
+  if (!Scroll) return handled;
+  const override = (el: HTMLElement, property: string, value: string) => {
+    const old = el.style.getPropertyValue(property), priority = el.style.getPropertyPriority(property);
+    restores.push(() => old ? el.style.setProperty(property, old, priority) : el.style.removeProperty(property));
+    el.style.setProperty(property, value, 'important');
+  };
+  const byElement = new Map<HTMLElement, Animation[]>();
+  for (const anim of document.getAnimations()) {
+    if (!(anim.timeline instanceof Scroll)) continue;
+    handled.add(anim);
+    const effect = anim.effect as KeyframeEffect | null;
+    const el = effect?.target as HTMLElement | null;
+    if (el?.style && !effect?.pseudoElement) byElement.set(el, [...(byElement.get(el) ?? []), anim]);
+  }
+  for (const [el, anims] of byElement) {
+    if (!View || !anims.every(anim => anim.timeline instanceof View)) {
+      override(el, 'animation-play-state', 'running');
+      continue;
+    }
+    const before = parseFloat(getComputedStyle(el).opacity);
+    const held = holdMidWindow(el, anims);
+    if (held) {
+      restores.push(held);
+      if (parseFloat(getComputedStyle(el).opacity) >= 0.1) continue;
+    }
+    override(el, 'animation-name', 'none');
+    // Hidden by its own style and shown only by the animation.
+    if (parseFloat(getComputedStyle(el).opacity) < 0.1 && (before >= 0.1 || anims.some(fades))) override(el, 'opacity', '1');
+  }
+  return handled;
+}
+
+/** Stops view() animations of the page's own scroll at mid-window. Undefined when that is not possible. */
+function holdMidWindow(el: HTMLElement, anims: readonly Animation[]): (() => void) | undefined {
+  const units = (globalThis as { CSS?: { percent?: (value: number) => CSSNumberish } }).CSS;
+  const page = document.scrollingElement ?? document.documentElement;
+  const onPage = (anim: Animation) => {
+    const { source, axis } = anim.timeline as AnimationTimeline & { source?: Element | null; axis?: string };
+    return (source === page || source === document.documentElement) && (axis === 'block' || axis === 'y');
+  };
+  if (!units?.percent || !anims.every(onPage)) return undefined;
+  const undo = () => { for (const anim of anims) { try { anim.play(); } catch { /* The page dropped it. */ } } };
+  try {
+    for (const anim of anims) {
+      const subject = (anim.timeline as AnimationTimeline & { subject?: Element }).subject ?? el;
+      const box = subject.getBoundingClientRect();
+      const view = page.clientHeight || window.innerHeight;
+      const top = box.top + window.scrollY;
+      const scroll = Math.min(Math.max(0, page.scrollHeight - view), Math.max(0, top + box.height / 2 - view / 2));
+      const progress = (view - (top - scroll)) / Math.max(1, view + box.height);
+      anim.pause();
+      anim.currentTime = units.percent(Math.max(0, Math.min(100, progress * 100)));
+    }
+    return undo;
+  } catch {
+    undo();
+    return undefined;
+  }
+}
+
+function fades(anim: Animation): boolean {
+  try {
+    return ((anim.effect as KeyframeEffect | null)?.getKeyframes?.() ?? []).some(frame => parseFloat(String(frame.opacity)) > 0.5);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Temporarily stabilizes heavy CSS, Web Animations API (WAAPI), GSAP, Framer Motion, and scroll-reveal animations:
  *   1. Fast-forwards finite entrance animations (`iterations !== Infinity`) to their settled final visible frame.
@@ -315,11 +421,13 @@ export function pausePageAnimations(
 ): () => void {
   // 1. Settle Web Animations API (CSS Animations, Transitions, Framer Motion / Motion One / WAAPI)
   const savedAnims: SavedWebAnimationState[] = [];
+  const timelineRestores: Array<() => void> = [];
   if (typeof document !== 'undefined' && typeof document.getAnimations === 'function') {
     try {
+      const scrollBound = settleScrollTimelines(timelineRestores);
       const animations = document.getAnimations();
       for (const anim of animations) {
-        if (anim.playState === 'idle') continue;
+        if (anim.playState === 'idle' || scrollBound.has(anim)) continue;
         const timing = anim.effect?.getComputedTiming?.();
         const isInfinite =
           timing?.iterations === Infinity ||
@@ -374,6 +482,7 @@ export function pausePageAnimations(
 
   return () => {
     unlockRevealed();
+    timelineRestores.reverse().forEach(restore => restore());
     try {
       if (styleEl.parentNode) {
         styleEl.parentNode.removeChild(styleEl);
