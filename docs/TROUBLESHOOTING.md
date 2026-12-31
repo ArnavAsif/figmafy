@@ -17,6 +17,9 @@ Very large pages (such as infinite feeds or massive tables) hit the default perf
 ### Section Picker overlay closed my popup — where is my capture?
 Chrome automatically closes extension popups when you click on the page. After clicking a section on the webpage, wait a moment until the Web2Figma toolbar icon shows a green **OK** badge, then click the Web2Figma icon again — your completed **Capture Preview** will open immediately!
 
+### A theme preview (ThemeForest) asks for website access
+The preview page is a thin bar over a frame with the real website in it. Figmafy opens that website in a background tab and captures all of it, which needs website access: choose **Allow** once. The section picker and "visible viewport" still work on the preview page itself.
+
 ### Chrome shows "Figmafy started debugging this browser"
 This is expected while a page is captured at a chosen width, or when you switch away from the tab being captured. Figmafy uses it to set the width and to keep the page rendering in the background. Leave the bar open: **Cancel** stops the capture. It closes by itself when the capture is done.
 

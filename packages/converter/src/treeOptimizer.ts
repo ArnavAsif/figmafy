@@ -24,7 +24,7 @@ function isRedundantWrapper(node: DesignNode, parentHasAutoLayout: boolean): boo
   if (node.strokes.length > 0) return false;
   if (node.effects.length > 0) return false;
   if (node.clipping) return false;
-  if (node.opacity < 0.999 || node.rotation) return false;
+  if (node.opacity < 0.999 || node.rotation || node.mirrored) return false;
   if (node.blendMode && node.blendMode !== 'PASS_THROUGH' && node.blendMode !== 'NORMAL') return false;
   if (node.layoutMode !== 'NONE') return false;
 

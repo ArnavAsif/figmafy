@@ -109,7 +109,21 @@ function hasBoxChrome(node: RawElementNode): boolean {
 
 function spacedApart(node: RawElementNode): boolean {
   const { left = 0, right = 0 } = node.geometry.margin ?? {};
-  return node.tag !== '#text' && hasText(node) && Math.max(left, right) > Math.max(5, node.typography.fontSize * 0.4);
+  const pad = node.layout.display.toLowerCase() === 'inline-block' ? node.geometry.padding : { left: 0, right: 0 };
+  return node.tag !== '#text' && hasText(node) && Math.max(left + pad.left, right + pad.right) > Math.max(5, node.typography.fontSize * 0.4);
+}
+
+/**
+ * A lone label set off by its own box: a menu link with padding inside its list
+ * item. As the item's text it would start at the item's edge, above the links
+ * beside it that also hold an arrow and so stay frames.
+ */
+function isInsetLabel(node: RawElementNode): boolean {
+  const inner = node.children.filter(hasText);
+  if (inner.length !== 1) return false;
+  const { layout, geometry } = inner[0]!;
+  return (layout.display.toLowerCase() === 'inline-block' && [geometry.padding, geometry.margin].some(box =>
+    box && [box.top, box.right, box.bottom, box.left].some(side => Math.abs(side) > 2))) || isInsetLabel(inner[0]!);
 }
 
 function onOneLine(node: RawElementNode): boolean {
@@ -140,6 +154,8 @@ function isPureInlineSubtree(node: RawElementNode, atoms?: RawElementNode[]): bo
     return atoms.length <= 3;
   }
   if (!INLINE_TEXT_TAGS.has(tag)) return false;
+  // Turned or mirrored words need a layer of their own.
+  if (node.geometry.rotation || node.geometry.mirrored) return false;
   if (node.media || node.backgroundAssetId) return false;
   if (tag !== '#text' && tag !== 'br') {
     const disp = node.layout.display.toLowerCase();
@@ -227,6 +243,7 @@ export function tryConsolidateRichText(
   // Links set apart by a margin (a row of tags) would close up in one text.
   // Only a sentence that wraps inside its pieces has to stay whole.
   if (raw.children.some(spacedApart) && raw.children.every(onOneLine)) return null;
+  if (isInsetLabel(raw)) return null;
   const atomSet = new Set(atoms);
 
   let fullText = '';
@@ -299,7 +316,11 @@ export function tryConsolidateRichText(
         return;
       }
 
-      for (const c of node.children) {
+      // A label with an arrow or icon in a pseudo-element holds its own words
+      // beside those children.
+      const own = node.text?.trim() ? [{ ...node, tag: '#text', children: [] }] : [];
+      const parts = [...node.children.filter(c => c.isPseudo === 'before'), ...own, ...node.children.filter(c => c.isPseudo !== 'before')];
+      for (const c of parts) {
         collect(c, activeHref, activeFills, activeBox, raised);
       }
     };

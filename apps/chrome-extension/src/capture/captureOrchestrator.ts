@@ -208,10 +208,8 @@ export async function executeWebsiteCapture(
 
     if (options.includeSvgs !== false) await loadSpriteFiles(machine.signal);
     const upright = uprightRotations(document.body ?? document.documentElement);
-    if (upright.angles.size) {
-      const restoreBefore = restorePoses;
-      restorePoses = () => { upright.restore(); restoreBefore?.(); };
-    }
+    const restoreBefore = restorePoses;
+    restorePoses = () => { upright.restore(); restoreBefore?.(); };
 
     if (multiTargets.length > 1) {
       // Multi-section capture: capture each selected section cleanly and stack with 48px spacing
@@ -240,7 +238,7 @@ export async function executeWebsiteCapture(
           warnings,
           unfilteredImageCache,
           undefined,
-          upright.angles,
+          upright,
         );
         // Shift section tree into unified vertical stack starting at (0, cursorY)
         const dx = -sectionOriginX;
@@ -335,7 +333,7 @@ export async function executeWebsiteCapture(
         warnings,
         unfilteredImageCache,
         canvasFrames,
-        upright.angles,
+        upright,
       );
       canvasFrames?.clear();
 

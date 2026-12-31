@@ -1,5 +1,6 @@
 import type {
   CornerRadius,
+  DesignNode,
   Effect as SchemaEffect,
   FigmaBlendMode,
   Paint as SchemaPaint,
@@ -264,8 +265,15 @@ export function applyBlendMode(node: BlendMixin, blendMode: FigmaBlendMode | und
 
 export function applyRotation(
   node: LayoutMixin,
-  cssClockwiseDeg: number | undefined,
+  { rotation: cssClockwiseDeg, mirrored }: Pick<DesignNode, 'rotation' | 'mirrored'>,
 ): void {
+  if (mirrored) {
+    const angle = (cssClockwiseDeg ?? 0) * Math.PI / 180;
+    const c = Math.cos(angle), s = Math.sin(angle);
+    // The position follows once the layer is in its parent.
+    node.relativeTransform = [[c, s, 0], [s, -c, 0]];
+    return;
+  }
   if (!cssClockwiseDeg || Math.abs(cssClockwiseDeg) < 0.05) return;
   // Figma rotation is counter-clockwise in degrees; CSS rotate() is clockwise
   node.rotation = -cssClockwiseDeg;

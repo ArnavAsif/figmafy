@@ -1,7 +1,8 @@
 import { editableCaptureOptions, restoreCaptureOptions } from './captureOptions.js';
 import { workArea } from './captureWindow.js';
 import { NumberField } from './components/NumberField.js';
-import { hasPageMotion, startVisualCapture } from './visualCapture.js';
+import { hasPageMotion } from './visualCapture.js';
+import { framedSite } from '../background/framedSite.js';
 import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
@@ -122,7 +123,7 @@ export function App() {
           : msg.progress);
       } else if (msg.type === 'CAPTURE_READY' && !visualController.current) {
         // The popup may have reopened in the middle of a full-page capture.
-        chrome.runtime.sendMessage({ type: 'GET_CAPTURE_STATE' } satisfies ExtensionMessage)
+        chrome.runtime.sendMessage({ type: 'GET_CAPTURE_STATE', watching: true } satisfies ExtensionMessage)
           .then(({ state }) => {
             if (state?.document && state.status === 'completed') {
               setCapturedDoc(state.document);
@@ -193,11 +194,13 @@ export function App() {
 
     // Other widths are captured in a tab of their own, which needs website
     // access. Chrome only asks during this click, and only the first time.
-    if (options.viewportPreset !== 'current') {
+    // So is a website that this page only shows in a frame (theme previews).
+    const framed = options.mode === 'full-page' && await framedSite(tabInfo.tabId);
+    if (options.viewportPreset !== 'current' || framed) {
       const granted = await chrome.permissions.request({ origins: ['<all_urls>'] }).catch(() => false);
       if (!granted) {
         setStatus('error');
-        setError('Capturing at another width needs website access. Click Capture Website again and choose Allow.');
+        setError(`${framed ? `This page only shows ${new URL(framed.url).hostname} in a frame. Capturing that website` : 'Capturing at another width'} needs website access. Click Capture Website again and choose Allow.`);
         return;
       }
     }
@@ -211,11 +214,6 @@ export function App() {
           target: { tabId: tabInfo.tabId }, func: hasPageMotion, args: [options.mode === 'full-page'],
         }).catch(() => []);
         recordMotion = results[0]?.result === true;
-      }
-      if (controller.signal.aborted) return;
-      if (canRecord && (recordMotion || options.browserReference)) {
-        // The content script can still sample the active tab if video is unavailable.
-        await startVisualCapture(tabInfo.tabId, controller.signal).catch(() => {});
       }
       if (controller.signal.aborted) return;
       const resp = await chrome.runtime.sendMessage({

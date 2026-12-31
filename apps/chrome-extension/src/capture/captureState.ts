@@ -410,9 +410,48 @@ function fades(anim: Animation): boolean {
 }
 
 /**
+ * When an endless fade (a scroll hint's dot, a blinking light) is at its
+ * clearest: stopped at any other moment it is faint or missing. Undefined for
+ * an animation without a fade, and for a ring that grows until it is gone.
+ */
+export function clearestTime(effect: Pick<KeyframeEffect, 'getKeyframes' | 'getTiming'>): number | undefined {
+  const { delay = 0, duration, direction } = effect.getTiming();
+  const frames = effect.getKeyframes().filter(frame => frame.opacity !== undefined && frame.opacity !== null);
+  if (typeof duration !== 'number' || !duration || frames.length < 2) return undefined;
+  const levels = frames.map(frame => parseFloat(String(frame.opacity)));
+  const top = Math.max(...levels), low = Math.min(...levels);
+  if (!(top - low > 0.05)) return undefined;
+  const grows = frames.some(frame => /scale|matrix/.test(String(frame.transform)) || (frame.scale && frame.scale !== 'none'));
+  if (grows && low < 0.05) return undefined;
+  const offset = frames[levels.indexOf(top)]!.computedOffset;
+  const at = direction === 'reverse' || direction === 'alternate-reverse' ? 1 - offset : offset;
+  // The very end already belongs to the next round.
+  return delay + Math.min(at * duration, duration - 1);
+}
+
+/** The endless fades to stop at their clearest. Layers that take turns in one place (a slideshow) are left as they stand. */
+function clearestFades(animations: readonly Animation[]): Map<Animation, number> {
+  const fades: Array<{ anim: Animation; at: number; duration: number; el: Element | null }> = [];
+  for (const anim of animations) {
+    const effect = anim.effect as KeyframeEffect | null;
+    if (effect?.getTiming?.().iterations !== Infinity) continue;
+    const at = clearestTime(effect);
+    if (at !== undefined) fades.push({ anim, at, duration: Number(effect.getTiming().duration), el: effect.pseudoElement ? null : effect.target });
+  }
+  const takesTurns = (a: typeof fades[number]) => a.el !== null && fades.some(b => {
+    if (!b.el || b.el === a.el || b.el.parentElement !== a.el!.parentElement || b.duration !== a.duration) return false;
+    if (Math.abs(a.at - b.at) < a.duration * 0.05) return false;
+    const p = a.el!.getBoundingClientRect(), q = b.el.getBoundingClientRect();
+    return Math.min(p.right, q.right) - Math.max(p.left, q.left) > Math.min(p.width, q.width) / 2 &&
+      Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top) > Math.min(p.height, q.height) / 2;
+  });
+  return new Map(fades.filter(fade => !takesTurns(fade)).map(({ anim, at }) => [anim, at]));
+}
+
+/**
  * Temporarily stabilizes heavy CSS, Web Animations API (WAAPI), GSAP, Framer Motion, and scroll-reveal animations:
  *   1. Fast-forwards finite entrance animations (`iterations !== Infinity`) to their settled final visible frame.
- *   2. Pauses infinite looping animations (marquees, floating icons, pulse rings) in place.
+ *   2. Pauses infinite looping animations (marquees, floating icons, pulse rings) in place, fades at their clearest.
  *   3. Locks scroll-revealed elements so returning to top (0, 0) never re-hides lower sections.
  * Always returns a cleanup function that completely restores the original page animations and inline styles.
  */
@@ -426,6 +465,7 @@ export function pausePageAnimations(
     try {
       const scrollBound = settleScrollTimelines(timelineRestores);
       const animations = document.getAnimations();
+      const clearest = clearestFades(animations);
       for (const anim of animations) {
         if (anim.playState === 'idle' || scrollBound.has(anim)) continue;
         const timing = anim.effect?.getComputedTiming?.();
@@ -448,6 +488,9 @@ export function pausePageAnimations(
             // section. Its first frame is where the page lays it out.
             anim.currentTime = 0;
             anim.pause();
+          } else if (clearest.has(anim)) {
+            anim.pause();
+            anim.currentTime = clearest.get(anim)!;
           } else {
             anim.pause();
           }

@@ -18,6 +18,7 @@ describe('Capture Website windows', () => {
     vi.stubGlobal('chrome', {
       runtime: { onMessage: { addListener }, sendMessage },
       action: { setBadgeText: vi.fn(), setBadgeBackgroundColor: vi.fn() },
+      scripting: { executeScript: async () => [] },
       tabs: { get: async () => ({ url: 'https://example.org/', status: 'complete' }), sendMessage },
       windows: { create, remove, get: async () => ({ id: 2, left: 1152 }) },
     });

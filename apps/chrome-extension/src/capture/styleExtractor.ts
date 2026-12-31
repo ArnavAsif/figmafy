@@ -87,10 +87,10 @@ function parseRadiusToken(raw: string | undefined, refSize: number): number {
 function extractBorderRadius(style: CSSStyleDeclaration, refSize = 0): RawBorderRadius {
   const fallback = parseRadiusToken(style.borderRadius, refSize);
   return {
-    topLeft: parseRadiusToken(style.borderTopLeftRadius, refSize) || fallback,
-    topRight: parseRadiusToken(style.borderTopRightRadius, refSize) || fallback,
-    bottomRight: parseRadiusToken(style.borderBottomRightRadius, refSize) || fallback,
-    bottomLeft: parseRadiusToken(style.borderBottomLeftRadius, refSize) || fallback,
+    topLeft: style.borderTopLeftRadius ? parseRadiusToken(style.borderTopLeftRadius, refSize) : fallback,
+    topRight: style.borderTopRightRadius ? parseRadiusToken(style.borderTopRightRadius, refSize) : fallback,
+    bottomRight: style.borderBottomRightRadius ? parseRadiusToken(style.borderBottomRightRadius, refSize) : fallback,
+    bottomLeft: style.borderBottomLeftRadius ? parseRadiusToken(style.borderBottomLeftRadius, refSize) : fallback,
   };
 }
 

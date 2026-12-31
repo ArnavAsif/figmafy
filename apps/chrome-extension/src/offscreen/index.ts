@@ -1,5 +1,6 @@
 import type { Web2FigmaDocument } from '@web2figma/shared-schema';
 import { figmaClipboard } from '../export/figma.js';
+import { startVisualCapture } from '../popup/visualCapture.js';
 import type { ExtensionMessage } from '../utils/messages.js';
 
 // MV3 service workers have no clipboard or image decoder. This offscreen page
@@ -22,7 +23,21 @@ function copyHtml(html: string): boolean {
   }
 }
 
+let recording: AbortController | undefined;
+
 chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendResponse) => {
+  if (msg?.type === 'OFFSCREEN_RECORD' && sender.id === chrome.runtime.id && !sender.tab) {
+    recording?.abort();
+    recording = undefined;
+    if (!msg.streamId || msg.tabId === undefined || !msg.width || !msg.height) {
+      sendResponse({ ok: !msg.streamId });
+      return false;
+    }
+    recording = new AbortController();
+    startVisualCapture(msg.tabId, msg.streamId, { width: msg.width, height: msg.height }, recording.signal)
+      .then(() => sendResponse({ ok: true }), error => sendResponse({ ok: false, error: String(error) }));
+    return true;
+  }
   if (msg?.type !== 'OFFSCREEN_COPY_FIGMA' || sender.id !== chrome.runtime.id) return false;
   (async () => {
     const doc = JSON.parse(msg.document) as Web2FigmaDocument;

@@ -40,6 +40,8 @@ export interface StoredCaptureState {
   error?: string;
   document?: Web2FigmaDocument;
   tabId?: number;
+  /** The page that tab showed when the capture ended. */
+  pageId?: string;
   updatedAt: number;
 }
 
@@ -103,6 +105,8 @@ export type ExtensionMessage =
   | VisualRequest
   /** Background -> offscreen page: copy a design JSON as Figma paste data. */
   | { type: 'OFFSCREEN_COPY_FIGMA'; document: string }
+  /** Background -> offscreen page: record this tab, or stop when there is no stream. */
+  | { type: 'OFFSCREEN_RECORD'; tabId?: number; streamId?: string; width?: number; height?: number }
   | { type: 'CAPTURE_ACTIVE_FRAME' }
   /** Background -> content: show capture progress on the page, or remove it. */
   | { type: 'CAPTURE_STATUS'; note?: CaptureStatusNote }
@@ -112,7 +116,8 @@ export type ExtensionMessage =
   | { type: 'CAPTURE_READY' }
   | { type: 'PING_CONTENT' }
   | { type: 'GET_ACTIVE_TAB_INFO' }
-  | { type: 'GET_CAPTURE_STATE' }
+  /** `watching`: this popup followed the capture, so it gets the result on any tab. */
+  | { type: 'GET_CAPTURE_STATE'; watching?: boolean }
   | { type: 'CLEAR_CAPTURE_STATE' }
   | {
       type: 'REQUEST_CAPTURE';

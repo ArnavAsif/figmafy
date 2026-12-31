@@ -239,6 +239,8 @@ export interface DesignNode {
   height: number;
   /** Clockwise CSS rotation in degrees (converted to Figma counter-clockwise in plugin) */
   rotation?: number;
+  /** Drawn upside down (Figma's Flip vertical) before its rotation. A sideways flip is this plus 180 degrees. */
+  mirrored?: boolean;
   blendMode?: FigmaBlendMode;
   reconstructionStrategy?: ReconstructionStrategy;
   fills: Paint[];

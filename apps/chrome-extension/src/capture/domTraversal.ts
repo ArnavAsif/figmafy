@@ -22,6 +22,7 @@ import type { CaptureStateMachine } from './stateMachine.js';
 import { clipShapesOf, passRingOn } from './cssMask.js';
 import { readMaskIcon } from './maskIcons.js';
 import { svgNeedsPixels } from './svgPixels.js';
+import { rotationOf, type UprightPage } from './rotations.js';
 import {
   ComputedStyleCache,
   extractGeometry,
@@ -40,6 +41,7 @@ import {
   isExtensionUiElement,
   isIgnoredTag,
 } from './visibility.js';
+import { measurePseudoBoxes, type PseudoBox } from './pseudoBoxes.js';
 
 export interface TraversalResult {
   root: RawElementNode;
@@ -270,6 +272,32 @@ function measureLines(text: TextSpan, rects: DOMRect[], origin?: number) {
     lines.push(line(start, rect));
   }
   return lines;
+}
+
+/** How far vertical writing turns its letters. Undefined where they stand upright: horizontal, or Chinese and Japanese. */
+export function sidewaysTurn(style: Pick<CSSStyleDeclaration, 'writingMode' | 'textOrientation'>, text: string): 90 | -90 | undefined {
+  if (!/^(vertical|sideways)-/.test(style.writingMode ?? '')) return undefined;
+  // shortcut: upright letters stay one horizontal text, stack them when a site needs it.
+  if (style.writingMode.startsWith('vertical') && (style.textOrientation === 'upright' ||
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u.test(text))) return undefined;
+  return style.writingMode === 'sideways-lr' ? -90 : 90;
+}
+
+/** The upright box, around the same centre, of text that vertical writing lays on its side. */
+function sidewaysBox(node: Text, style: CSSStyleDeclaration, scale: number): { rect: DOMRect; lineCount: number } | undefined {
+  const range = document.createRange();
+  const value = node.data;
+  range.setStart(node, value.length - value.trimStart().length);
+  range.setEnd(node, value.trimEnd().length);
+  const box = range.getBoundingClientRect();
+  if (box.width < 0.5 || box.height < 0.5) return undefined;
+  const columns: number[] = [];
+  for (const { left, width, height } of Array.from(range.getClientRects())) {
+    if (width >= 0.5 && height >= 0.5 && !columns.some(x => Math.abs(x - left) < 3)) columns.push(left);
+  }
+  const lineCount = Math.max(1, columns.length);
+  const height = parseFloat(style.lineHeight) * scale * lineCount || box.width;
+  return { lineCount, rect: new DOMRect(box.left + (box.width - box.height) / 2, box.top + (box.height - height) / 2, box.height, height) };
 }
 
 function measureTextNodeMetrics(
@@ -619,6 +647,19 @@ function placed(offset: number, size: number, box: number, zoom: number, start: 
   return start && start !== 'auto' ? offset * zoom : box - (box - offset - size) * zoom - size * zoom;
 }
 
+/** The text a pseudo-element shows, or null when it generates no box. */
+function pseudoText(el: Element, pseudo: 'before' | 'after', style: CSSStyleDeclaration): string | null {
+  // Native <q> marks: count the quotes ancestors opened. ::after closes the
+  // quote this element opened.
+  let quoteDepth = pseudo === 'after' ? 1 : 0;
+  for (let up = el.parentElement; up; up = up.parentElement) if (up.localName === 'q') quoteDepth++;
+  return parsePseudoContent(style.content, {
+    quotes: style.quotes, depth: quoteDepth,
+    lang: (el.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang || 'en'),
+    attr: name => el.getAttribute(name),
+  });
+}
+
 function createPseudoNode(
   el: Element,
   pseudo: 'before' | 'after',
@@ -631,6 +672,7 @@ function createPseudoNode(
   detectedFonts: Set<string>,
   registry: AssetRegistry,
   options: CaptureOptions,
+  measured?: PseudoBox,
 ): RawElementNode | null {
   const pStyle = styleCache.getPseudo(el, pseudo === 'before' ? '::before' : '::after');
   if (!pStyle || pStyle.display === 'none') return null;
@@ -640,15 +682,7 @@ function createPseudoNode(
   if (parseFloat(pStyle.opacity) <= 0.001) return null;
   const paint = pseudoPaint(pStyle);
   if (paint.hidden) return null;
-  // Native <q> marks: count the quotes ancestors opened. ::after closes the
-  // quote this element opened.
-  let quoteDepth = pseudo === 'after' ? 1 : 0;
-  for (let up = el.parentElement; up; up = up.parentElement) if (up.localName === 'q') quoteDepth++;
-  const contentText = parsePseudoContent(pStyle.content, {
-    quotes: pStyle.quotes, depth: quoteDepth,
-    lang: (el.closest('[lang]')?.getAttribute('lang') || document.documentElement.lang || 'en'),
-    attr: name => el.getAttribute(name),
-  });
+  const contentText = pseudoText(el, pseudo, pStyle);
   if (contentText === null) return null;
 
   const width = px(pStyle.width);
@@ -771,15 +805,28 @@ function createPseudoNode(
   const zoomX = own.offsetWidth ? parentRect.width / own.offsetWidth : 1;
   const zoomY = own.offsetHeight ? parentRect.height / own.offsetHeight : 1;
   const zoomed = pPos === 'absolute' && Math.abs(zoomX - zoomY) < 0.02 && Math.abs(zoomX - 1) > 0.02;
-  const pseudoRect = zoomed
+  const worked = zoomed
     ? new DOMRect(parentRect.left + placed(leftCoord - parentRect.left, resolvedW, parentRect.width, zoomX, pStyle.left),
       parentRect.top + placed(topCoord - parentRect.top, resolvedH, parentRect.height, zoomY, pStyle.top), paintW * zoomX, paintH * zoomY)
     : new DOMRect(leftCoord, topCoord, paintW, paintH);
+  // The browser's own box wins. A turned box keeps its upright size, and a run
+  // of inline text gets the height of its line, as its text layer has.
+  const ownSize = measured && !paint.turned && (pStyle.display !== 'inline' || hasVisibleBg || hasBgImg || hasVisibleBorder);
+  const pseudoW = ownSize ? measured.width : worked.width;
+  const pseudoH = ownSize ? measured.height
+    : pStyle.display === 'inline' && !paint.turned && parseFloat(pStyle.lineHeight) || worked.height;
+  const pseudoRect = measured
+    ? new DOMRect(parentRect.left + measured.centreX - pseudoW / 2, parentRect.top + measured.centreY - pseudoH / 2, pseudoW, pseudoH)
+    : worked;
 
   let backgroundAssetId: string | undefined;
   if (options.includeBackgroundImages && hasBgImg) {
     backgroundAssetId = extractBackgroundImageAsset(pStyle.backgroundImage, registry);
   }
+
+  const geometry = extractGeometry(pseudoRect, pStyle, scrollX, scrollY);
+  const flip = rotationOf(pStyle);
+  if (flip?.mirrored) Object.assign(geometry, { rotation: Number(flip.angle.toFixed(2)), mirrored: true });
 
   return {
     id: `${parentId}-${pseudo}`,
@@ -788,7 +835,7 @@ function createPseudoNode(
     isPseudo: pseudo,
     isTextLeaf: Boolean(contentText.trim() && !hasVisibleBg && !hasBgImg && !hasVisibleBorder),
     text: contentText.trim() ? sanitizeText(contentText) : undefined,
-    geometry: extractGeometry(pseudoRect, pStyle, scrollX, scrollY),
+    geometry,
     // The box is where the glyphs are, with any indent already in it.
     typography: { ...extractTypography(pStyle, detectedFonts), textIndent: '0px' },
     visual: extractVisualStyles(pStyle, new DOMRect(0, 0, resolvedW, resolvedH)),
@@ -811,8 +858,8 @@ export async function traverseDomTree(
   warnings: CaptureWarning[],
   unfilteredCache?: Map<string, Uint8Array>,
   canvasFrames?: ReadonlyMap<HTMLCanvasElement, HTMLCanvasElement>,
-  /** Angles of the elements turned upright for this capture. */
-  angles?: ReadonlyMap<Element, number>,
+  /** The elements turned upright for this capture. */
+  upright?: Pick<UprightPage, 'angles' | 'mirrored'>,
 ): Promise<TraversalResult> {
   const startMs = performance.now();
   const styleCache = new ComputedStyleCache();
@@ -955,8 +1002,9 @@ export async function traverseDomTree(
         : Array.from(el.classList || []);
 
     const geometry = extractGeometry(rect, style, scrollX, scrollY, el);
-    const angle = angles?.get(el);
-    if (angle) geometry.rotation = angle;
+    const angle = upright?.angles.get(el);
+    if (angle !== undefined) geometry.rotation = angle;
+    if (upright?.mirrored.has(el)) geometry.mirrored = true;
     const typography = extractTypography(style, detectedFonts);
     if (!/underline|line-through/.test(typography.textDecoration) && getDirectTextNodes(el).length) {
       Object.assign(typography, inheritedDecoration(el, parent => styleCache.get(parent)));
@@ -1099,6 +1147,7 @@ export async function traverseDomTree(
         detectedFonts,
         registry,
         options,
+        pseudoBoxes.get(el)?.before,
       );
       if (beforeNode) {
         children.push(beforeNode);
@@ -1121,7 +1170,8 @@ export async function traverseDomTree(
       const directTextNodes = childNodesList.filter((child): child is Text =>
         child.nodeType === Node.TEXT_NODE && Boolean(child.textContent?.trim()));
 
-      if (!childNodesList.some(child => child.nodeType === Node.ELEMENT_NODE)) {
+      const turn = directTextNodes.length ? sidewaysTurn(style, directTextNodes.map(t => t.data).join('')) : undefined;
+      if (!turn && !childNodesList.some(child => child.nodeType === Node.ELEMENT_NODE)) {
         // Pure leaf element: attach direct text directly (no synthetic wrapper needed)
         if (!directText && directTextNodes.length > 0) {
           // Adjacent text nodes render as one string, with no gap of their own.
@@ -1196,7 +1246,9 @@ export async function traverseDomTree(
           } else if (childNode.nodeType === Node.TEXT_NODE) {
             const rawStr = (childNode.textContent ?? '').replace(/\s+/g, ' ').trim();
             if (!rawStr) continue;
-            const measured = measureTextNodeMetrics(childNode as Text, rect, style, scale);
+            const sideways = turn && sidewaysBox(childNode as Text, style, scale);
+            const measured: ReturnType<typeof measureTextNodeMetrics> = sideways ? { ...sideways, isMeasuredFromRange: true }
+              : measureTextNodeMetrics(childNode as Text, rect, style, scale);
             if (!measured || (measured.cut && !measured.cut.text.trim())) continue;
             textIdx += 1;
             textNodes += 1;
@@ -1227,6 +1279,7 @@ export async function traverseDomTree(
                 ...extractGeometry(effectiveRect, style, scrollX, scrollY),
                 padding: { top: 0, right: 0, bottom: 0, left: 0 },
                 margin: { top: 0, right: 0, bottom: 0, left: 0 },
+                ...(sideways && { rotation: turn }),
               },
               typography: {
                 ...typography,
@@ -1272,6 +1325,7 @@ export async function traverseDomTree(
         detectedFonts,
         registry,
         options,
+        pseudoBoxes.get(el)?.after,
       );
       if (afterNode) {
         children.push(afterNode);
@@ -1355,6 +1409,7 @@ export async function traverseDomTree(
     return node;
   };
 
+  const pseudoBoxes = measurePseudoBoxes(rootElement, pseudoText);
   const rootNode = await walk(rootElement, 0, true);
   if (scrollDrift) console.info(`[Figmafy] Held the scroll position ${scrollDrift} times during capture.`);
   if (!rootNode) {

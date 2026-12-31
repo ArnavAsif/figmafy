@@ -5,11 +5,13 @@ import { DEFAULT_CAPTURE_OPTIONS, type DesignNode } from '@web2figma/shared-sche
 import { extractInlineSvg } from '../apps/chrome-extension/src/assets/mediaExtractor.js';
 import { loadSpriteFiles, symbolTransform } from '../apps/chrome-extension/src/assets/svgReferences.js';
 import { executeWebsiteCapture } from '../apps/chrome-extension/src/capture/captureOrchestrator.js';
-import { ellipsisCut } from '../apps/chrome-extension/src/capture/domTraversal.js';
+import { ellipsisCut, sidewaysTurn } from '../apps/chrome-extension/src/capture/domTraversal.js';
+import { clearestTime } from '../apps/chrome-extension/src/capture/captureState.js';
 import { legacyClip, readGradientMask } from '../apps/chrome-extension/src/capture/cssMask.js';
 import { rotationOf, splitRotation, uprightRotations } from '../apps/chrome-extension/src/capture/rotations.js';
 import { CaptureStateMachine } from '../apps/chrome-extension/src/capture/stateMachine.js';
 import { figmaLayers } from '../apps/chrome-extension/src/export/figmaLayers.js';
+import { applyRotation } from '../apps/figma-plugin/src/generators/paintApplier.js';
 import { isTiledGradient } from '../packages/converter/src/backgroundLayers.js';
 
 const box = (x: number, y: number, width: number, height: number) =>
@@ -142,7 +144,7 @@ describe('turned elements', () => {
     const turned = splitRotation([0, 2, -2, 0])!;
     expect(turned.angle).toBeCloseTo(90);
     [2, 0, 0, 2].forEach((v, i) => expect(turned.rest[i]).toBeCloseTo(v));
-    expect(splitRotation([-1, 0, 0, 1])).toBeUndefined();
+    expect(splitRotation([1, 0, 0, 0])).toBeUndefined();
     expect(rotationOf({ transform: 'none', rotate: '-90deg' } as CSSStyleDeclaration)?.angle).toBe(-90);
     expect(rotationOf({ transform: 'matrix(1, 0, 0, 1, 5, 5)', rotate: 'none' } as CSSStyleDeclaration)?.angle).toBe(0);
   });
@@ -167,6 +169,82 @@ describe('turned elements', () => {
     expect(find(design.root, byId('turned')) ?? find(design.root, byId('label')))
       .toMatchObject({ x: 60, y: 140, width: 100, height: 20, rotation: -90 });
     expect(find(design.root, n => n.text === 'Label')).toMatchObject({ width: 100, height: 20 });
+  });
+});
+
+describe('1.8.26 mirrored elements', () => {
+  const read = (style: object) => rotationOf({ transform: 'none', rotate: 'none', scale: 'none', ...style } as CSSStyleDeclaration);
+
+  it.each([
+    ['scaleY(-1)', { transform: 'matrix(1, 0, 0, -1, 0, 0)' }, 0],
+    ['scaleX(-1)', { transform: 'matrix(-1, 0, 0, 1, 0, 0)' }, 180],
+    ['rotateX(180deg)', { transform: 'matrix3d(1, 0, 0, 0, 0, -1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)' }, 0],
+    ['rotateY(180deg)', { transform: 'matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)' }, 180],
+    ['scale: -1 1', { scale: '-1 1' }, 180],
+  ])('reads %s as a flip', (_name, style, angle) => {
+    const turned = read(style)!;
+    expect(turned.mirrored).toBe(true);
+    expect(turned.angle).toBeCloseTo(angle);
+    [1, 0, 0, 1].forEach((v, i) => expect(turned.rest[i]).toBeCloseTo(v));
+  });
+
+  it('leaves half turns, tilted 3D layers and plain scales as they were', () => {
+    expect(read({ transform: 'matrix(-1, 0, 0, -1, 0, 0)' })).toMatchObject({ angle: 180, mirrored: false });
+    expect(read({ transform: 'matrix3d(0.5, 0, -0.87, 0, 0, 1, 0, 0, 0.87, 0, 0.5, 0, 0, 0, 0, 1)' })).toBeUndefined();
+    // rotateY(170deg): past the edge, so seen from behind.
+    expect(read({ transform: 'matrix3d(-0.985, 0, -0.174, 0, 0, 1, 0, 0, 0.174, 0, -0.985, 0, 0, 0, 0, 1)' })).toMatchObject({ angle: 180, mirrored: true });
+    expect(read({ scale: '1.1' })).toBeUndefined();
+  });
+
+  it('flips the layer around the centre of its element, in the paste as well', async () => {
+    document.body.innerHTML = '<div id="drip" style="transform:matrix(1, 0, 0, -1, 0, 0);background-color:rgb(9, 0, 0);border-top-left-radius:12px;border-top-right-radius:12px;border-bottom-right-radius:0px;border-bottom-left-radius:0px"></div>';
+    assignRect('#drip', 0, 40, 200, 60);
+    const design = await capture();
+    const drip = find(design.root, byId('drip'))!;
+    expect(drip).toMatchObject({ x: 0, y: 40, width: 200, height: 60, mirrored: true,
+      cornerRadius: { topLeft: 12, topRight: 12, bottomRight: 0, bottomLeft: 0 } });
+    const nodeChanges = figmaLayers(design.root, new Map() as never);
+    expect(nodeChanges.map(n => n.transform)).toContainEqual({ m00: 1, m01: 0, m02: 0, m10: 0, m11: -1, m12: 100 });
+    const layer = {} as LayoutMixin;
+    applyRotation(layer, drip);
+    expect(layer.relativeTransform).toEqual([[1, 0, 0], [0, -1, 0]]);
+  });
+});
+
+describe('1.8.27 vertical text and endless fades', () => {
+  it('turns the letters of vertical writing, not those that stand upright', () => {
+    const turn = (writingMode: string, text = 'Follow Us', textOrientation = 'mixed') =>
+      sidewaysTurn({ writingMode, textOrientation } as CSSStyleDeclaration, text);
+    expect(['horizontal-tb', 'vertical-rl', 'vertical-lr', 'sideways-lr'].map(mode => turn(mode))).toEqual([undefined, 90, 90, -90]);
+    expect(turn('vertical-rl', '蜂蜜の店')).toBeUndefined();
+    expect(turn('vertical-rl', 'UP', 'upright')).toBeUndefined();
+  });
+
+  it('lays vertical text on its side around the same centre', async () => {
+    document.body.innerHTML = '<div id="follow" style="writing-mode:vertical-rl;line-height:20px">Follow Us</div>';
+    assignRect('#follow', 30, 100, 20, 80);
+    const range = { setStart() {}, setEnd() {}, getBoundingClientRect: () => box(32, 100, 16, 80), getClientRects: () => [box(32, 100, 16, 80)] };
+    const spy = vi.spyOn(document, 'createRange').mockReturnValue(range as unknown as Range);
+    const restore = withStyles({ follow: { 'writing-mode': 'vertical-rl' } });
+    const design = await capture();
+    restore();
+    spy.mockRestore();
+    const follow = find(design.root, byId('follow'));
+    const text = find(design.root, n => n.text === 'Follow Us')!;
+    expect(text).toMatchObject({ width: 80, height: 20, rotation: 90 });
+    const parent = follow && follow !== text ? follow : { x: 0, y: 0 };
+    expect([parent.x + text.x, parent.y + text.y]).toEqual([0, 130]);
+  });
+
+  it('stops an endless fade at its clearest, but not a ring that grows away', () => {
+    const effect = (frames: object[], timing: object = {}) =>
+      ({ getKeyframes: () => frames, getTiming: () => ({ delay: 0, duration: 2000, direction: 'normal', ...timing }) }) as unknown as KeyframeEffect;
+    const dot = [{ computedOffset: 0, opacity: '1' }, { computedOffset: 1, opacity: '0' }];
+    expect(clearestTime(effect(dot))).toBe(0);
+    expect(clearestTime(effect(dot, { direction: 'reverse', delay: 300 }))).toBe(2299);
+    expect(clearestTime(effect([{ computedOffset: 0, opacity: '0' }, { computedOffset: 0.4, opacity: '1' }, { computedOffset: 1, opacity: '0' }]))).toBe(800);
+    expect(clearestTime(effect(dot.map((f, i) => ({ ...f, transform: `scale(${1 + i})` }))))).toBeUndefined();
+    expect(clearestTime(effect([{ computedOffset: 0, transform: 'none' }, { computedOffset: 1, transform: 'rotate(9deg)' }]))).toBeUndefined();
   });
 });
 

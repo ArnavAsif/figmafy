@@ -205,7 +205,7 @@ async function createTextNode(
 
   applyEffects(textNode, node.effects, scale);
   applyBlendMode(textNode, node.blendMode);
-  applyRotation(textNode, node.rotation);
+  applyRotation(textNode, node);
 
   const targetW = clampDim(node.width * scale);
   const targetH = clampDim(node.height * scale);
@@ -392,7 +392,7 @@ function fitSvgFrameToNodeBox(
 
     applyEffects(wrapper, node.effects, scale);
     applyBlendMode(wrapper, node.blendMode);
-    applyRotation(wrapper, node.rotation);
+    applyRotation(wrapper, node);
     return wrapper;
   }
 
@@ -402,7 +402,7 @@ function fitSvgFrameToNodeBox(
   svgFrame.resize(targetW, targetH);
   applyEffects(svgFrame, node.effects, scale);
   applyBlendMode(svgFrame, node.blendMode);
-  applyRotation(svgFrame, node.rotation);
+  applyRotation(svgFrame, node);
   return svgFrame;
 }
 
@@ -442,7 +442,7 @@ function createImageNode(node: DesignNode, ctx: GenerationContext): SceneNode {
   applyStrokes(rect, node.strokes, scale);
   applyEffects(rect, node.effects, scale);
   applyBlendMode(rect, node.blendMode);
-  applyRotation(rect, node.rotation);
+  applyRotation(rect, node);
   applyCornerRadius(rect, node.cornerRadius, scale);
   return rect;
 }
@@ -481,7 +481,7 @@ function createRectangleNode(node: DesignNode, ctx: GenerationContext): SceneNod
           svgFrame.resize(clampDim(node.width * scale), clampDim(node.height * scale));
           applyEffects(svgFrame, node.effects, scale);
           applyBlendMode(svgFrame, node.blendMode);
-          applyRotation(svgFrame, node.rotation);
+          applyRotation(svgFrame, node);
           return svgFrame;
         } catch {
           // Fall through to standard rectangle
@@ -498,7 +498,7 @@ function createRectangleNode(node: DesignNode, ctx: GenerationContext): SceneNod
   applyStrokes(rect, node.strokes, scale);
   applyEffects(rect, node.effects, scale);
   applyBlendMode(rect, node.blendMode);
-  applyRotation(rect, node.rotation);
+  applyRotation(rect, node);
   applyCornerRadius(rect, node.cornerRadius, scale);
   return rect;
 }
@@ -524,7 +524,7 @@ function createEllipseNode(node: DesignNode, ctx: GenerationContext): EllipseNod
   }
   applyEffects(ellipse, node.effects, scale);
   applyBlendMode(ellipse, node.blendMode);
-  applyRotation(ellipse, node.rotation);
+  applyRotation(ellipse, node);
   return ellipse;
 }
 
@@ -566,11 +566,11 @@ function positionChildInsideParent(
   if (childSchema.isMask && 'isMask' in childScene) childScene.isMask = true;
   // CSS turns a box around its center. Figma x/y refer to the
   // transformed local origin, just as in the native clipboard.
-  if (childSchema.rotation) {
-    const angle = childSchema.rotation * Math.PI / 180;
-    const c = Math.cos(angle), s = Math.sin(angle);
-    targetX += ((1 - c) * childSchema.width + s * childSchema.height) * scale / 2;
-    targetY += ((1 - c) * childSchema.height - s * childSchema.width) * scale / 2;
+  if (childSchema.rotation || childSchema.mirrored) {
+    const angle = (childSchema.rotation ?? 0) * Math.PI / 180;
+    const c = Math.cos(angle), s = Math.sin(angle), up = childSchema.mirrored ? -1 : 1;
+    targetX += ((1 - c) * childSchema.width + s * up * childSchema.height) * scale / 2;
+    targetY += ((1 - c * up) * childSchema.height - s * childSchema.width) * scale / 2;
   }
 
   // When a single-line TEXT node auto-sized via WIDTH_AND_HEIGHT, preserve its horizontal alignment
@@ -726,7 +726,7 @@ export async function generateFigmaNode(
     applyStrokes(frame, node.strokes, scale);
     applyEffects(frame, node.effects, scale);
     applyBlendMode(frame, node.blendMode);
-    applyRotation(frame, node.rotation);
+    applyRotation(frame, node);
     applyCornerRadius(frame, node.cornerRadius, scale);
 
     // Apply Auto Layout when enabled and detected by the converter

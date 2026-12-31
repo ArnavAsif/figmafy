@@ -423,15 +423,17 @@ export function extractInlineSvg(
         }
       }
       // CSS transforms use a separate origin, while SVG matrix() includes it.
-      if (computed.transform?.startsWith('matrix(') && typeof DOMMatrix !== 'undefined') {
+      if (computed.transform?.startsWith('matrix') && typeof DOMMatrix !== 'undefined') {
         const [ox = 0, oy = 0] = computed.transformOrigin.split(' ').map(parseFloat);
         if (Number.isFinite(ox) && Number.isFinite(oy)) {
           const matrix = new DOMMatrix().translate(ox, oy)
             .multiply(new DOMMatrix(computed.transform)).translate(-ox, -oy);
+          // SVG draws a 3D half turn (Elementor's flipped dividers) flat.
+          const { a, b, c, d, e, f } = matrix;
           copy.style.removeProperty('transform');
           copy.style.removeProperty('transform-origin');
           copy.removeAttribute('transform-origin');
-          copy.setAttribute('transform', matrix.toString());
+          copy.setAttribute('transform', `matrix(${[a, b, c, d, e, f].join(', ')})`);
         }
       }
       if (!copy.style.length) copy.removeAttribute('style');

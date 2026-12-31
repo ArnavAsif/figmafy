@@ -165,7 +165,7 @@ function resolveCustomUnderlineSpec(
 
 /** True when a text layer filling its padded box would start away from where the browser paints it. */
 function paddingShiftsText(raw: RawElementNode, text: DesignNode): boolean {
-  if (text.type !== 'TEXT' || raw.tag === '#text' || text.rotation || !text.typography) return false;
+  if (text.type !== 'TEXT' || raw.tag === '#text' || text.rotation || text.mirrored || !text.typography) return false;
   const { left, right, top, bottom } = raw.geometry.padding;
   const align = text.typography.textAlignHorizontal;
   const shiftX = align === 'CENTER' ? Math.abs(left - right) / 2 : align === 'RIGHT' ? right : left;
@@ -311,7 +311,17 @@ function convertRawNode(...args: Parameters<typeof convertElement>): DesignNode 
   const node = converted && filter ? filterLayerColors(converted, filter) : converted;
   if (!node || isRoot) return node;
   const x = round2(raw.geometry.x - parentAbsX), y = round2(raw.geometry.y - parentAbsY);
-  return withGradientMask(raw, withShapeClip(raw, withInsetClip(raw, node), x, y), x, y);
+  const layer = withGradientMask(raw, withShapeClip(raw, withInsetClip(raw, node), x, y), x, y);
+  return raw.geometry.mirrored ? mirrorLayer(raw, layer, x, y) : layer;
+}
+
+/** Flips a layer around the centre of its element. A text or icon off that centre changes sides. */
+function mirrorLayer({ geometry }: RawElementNode, node: DesignNode, x: number, y: number): DesignNode {
+  const twice = ((node.rotation ?? 0) * Math.PI) / 90;
+  const cos = Math.cos(twice), sin = Math.sin(twice);
+  const dx = node.x + node.width / 2 - (x + geometry.width / 2);
+  const dy = node.y + node.height / 2 - (y + geometry.height / 2);
+  return { ...node, mirrored: true, x: round2(node.x + dx * cos + dy * sin - dx), y: round2(node.y + dx * sin - dy * cos - dy) };
 }
 
 function convertElement(
@@ -1286,12 +1296,21 @@ function convertElement(
       }
     }
 
+    // An inline link is as high as its glyphs, not as its line: put the line
+    // where the browser drew it.
+    const first = raw.typography.measuredLines?.[0];
+    let lift = 0;
+    if (!typography?.textAlignVertical && first?.top !== undefined && first.height) {
+      const off = first.top + first.height / 2 - (raw.geometry.y + labelY + effectiveLineH / 2);
+      if (Math.abs(off) > 1 && Math.abs(off) < effectiveLineH) lift = off;
+    }
+
     const synthesizedLabel: DesignNode = {
       id: `${raw.id}-label`,
       type: 'TEXT',
       name: cleanLabel.slice(0, 40),
       x: Math.max(0, labelX),
-      y: Math.max(0, labelY),
+      y: round2(Math.max(0, labelY) + lift),
       width: typography?.isSingleLine && raw.typography.measuredTextOffsetX !== undefined &&
         raw.typography.measuredTextWidth ? raw.typography.measuredTextWidth : innerWidth,
       height:

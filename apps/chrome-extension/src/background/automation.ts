@@ -9,6 +9,7 @@ import {
 import { checkUrlAccessibility, VIEWPORT_PRESET_WIDTHS, type ExtensionMessage } from '../utils/messages.js';
 import { captureThumbnailSafe, ensureContentScriptInjected } from './tabs.js';
 import { holdPage, releasePage } from './pageControl.js';
+import { framedSite } from './framedSite.js';
 
 /** An error with a bridge error code, sent back to the MCP server. */
 export class AutomationError extends Error {
@@ -91,7 +92,7 @@ async function waitForLoad(tabId: number, signal: AbortSignal, timeoutMs: number
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const tab = await chrome.tabs.get(tabId);
-    if (tab.status === 'complete' && tab.url && tab.url !== 'about:blank') return { timedOut: false, tab };
+    if (tab.status === 'complete' && !tab.pendingUrl && tab.url && tab.url !== 'about:blank') return { timedOut: false, tab };
     if (Date.now() >= deadline) return { timedOut: true, tab };
     await sleep(200, signal);
   }
@@ -308,6 +309,12 @@ export async function automationCapture(
         throw new AutomationError('NAVIGATION_FAILED', `Chrome could not load ${params.url}.`);
       }
       checkUrl(url);
+      const framed = params.mode === 'full-page' ? await framedSite(tabId) : undefined;
+      if (framed) {
+        checkUrl(framed.url);
+        await chrome.tabs.update(tabId, { url: framed.url });
+        await waitForLoad(tabId, ctx.signal, LOAD_TIMEOUT_MS);
+      }
       await ensureContentScriptInjected(tabId);
       viewport = await fitWidth(opened.windowId, tabId, width);
       // Wider than the screen: lay the page out at the width all the same.

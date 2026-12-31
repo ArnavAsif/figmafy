@@ -138,9 +138,10 @@ function transform(node: DesignNode) {
   const angle = (node.rotation ?? 0) * Math.PI / 180;
   const c = Math.cos(angle);
   const s = Math.sin(angle);
+  const up = node.mirrored ? -1 : 1;
   return {
-    m00: c, m01: -s, m02: node.x + ((1 - c) * node.width + s * node.height) / 2,
-    m10: s, m11: c, m12: node.y + ((1 - c) * node.height - s * node.width) / 2,
+    m00: c, m01: -s * up, m02: node.x + ((1 - c) * node.width + s * up * node.height) / 2,
+    m10: s, m11: c * up, m12: node.y + ((1 - c * up) * node.height - s * node.width) / 2,
   };
 }
 

@@ -13,6 +13,8 @@ import { captureThumbnailSafe, ensureContentScriptInjected, waitForPageLoad, wai
 import { loadCaptureState, saveCaptureState } from './captureStore.js';
 import { holdPage, isPageHeld, releasePage, screenshotPage } from './pageControl.js';
 import { fitWidth, hasHostPermission } from './automation.js';
+import { framedSite } from './framedSite.js';
+import { startRecording, stopRecording } from './recording.js';
 import {
   handleAutomationContentProgress,
   handleMcpPopupMessage,
@@ -66,11 +68,27 @@ function showProgress({ percent, message }: CaptureProgressEvent): void {
   showStatus({ state: 'running', percent, message });
 }
 
-/** Ends the progress display. Without a state the capture was cancelled. */
+/**
+ * Ends the progress display. Without a state the capture was cancelled. The
+ * outcome shows on the captured tab alone, and Chrome removes a tab's badge
+ * when it reloads or opens another page.
+ */
 function showOutcome(state?: 'done' | 'error', message = ''): void {
   shownPercent = -1;
-  void setBadge(state === 'done' ? 'OK' : state === 'error' ? '!' : '', state === 'done' ? '#16A34A' : state === 'error' ? '#DC2626' : '#69376F');
-  void chrome.action.setTitle?.({ title: state ? `Figmafy: ${message}` : 'Figmafy' });
+  const { tabId } = captureState;
+  void setBadge('', '#69376F');
+  if (tabId !== undefined) {
+    void setBadge(state === 'done' ? 'OK' : state === 'error' ? '!' : null, state === 'done' ? '#16A34A' : state === 'error' ? '#DC2626' : '#69376F', tabId);
+  }
+  void chrome.action.setTitle?.({ title: 'Figmafy' });
+  if (state && tabId !== undefined) {
+    void pageIdOf(tabId).then(pageId => {
+      if (captureState.tabId === tabId && captureState.status !== 'capturing') {
+        captureState = { ...captureState, pageId };
+        void saveCaptureState(captureState);
+      }
+    });
+  }
   showStatus(state && { state, percent: 100, message });
   statusTabId = undefined;
 }
@@ -98,10 +116,33 @@ function broadcastProgress(progress: CaptureProgressEvent): void {
     });
 }
 
-async function setBadge(text: string, color: string): Promise<void> {
+/** The page a tab shows now: another one after a reload or a visit elsewhere, also inside a single-page app. */
+async function pageIdOf(tabId: number): Promise<string | undefined> {
+  const [page] = await chrome.scripting.executeScript({
+    target: { tabId }, func: () => location.origin + location.pathname + location.search,
+  }).catch(() => []);
+  return page && `${page.documentId} ${page.result}`;
+}
+
+/** What a newly opened popup shows: a finished capture belongs to the page it was made from. */
+async function stateForPopup(): Promise<StoredCaptureState> {
+  const { status, tabId, pageId } = captureState;
+  if (status !== 'completed' && status !== 'error') return captureState;
+  const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (active?.id === undefined || active.id !== tabId) return { status: 'idle', updatedAt: Date.now() };
+  if (pageId !== undefined && await pageIdOf(tabId) !== pageId) {
+    updateState({ status: 'idle', document: undefined, error: undefined, progress: undefined });
+    showOutcome();
+  }
+  return captureState;
+}
+
+/** Without a tab the badge shows on every tab; `null` returns a tab to that one. */
+async function setBadge(text: string | null, color: string, tabId?: number): Promise<void> {
+  const tab = tabId === undefined ? {} : { tabId };
   try {
-    await chrome.action.setBadgeText({ text });
-    await chrome.action.setBadgeBackgroundColor({ color });
+    await chrome.action.setBadgeText({ text: text as string, ...tab });
+    await chrome.action.setBadgeBackgroundColor({ color, ...tab });
   } catch {
     // Ignore badge errors
   }
@@ -220,41 +261,52 @@ async function captureInWindow(url: string, width: number, { options, workArea }
 }
 
 async function runCaptureOnTab(request: CaptureRequest, job: CaptureJob): Promise<Web2FigmaDocument> {
-  const { tabId, options } = request;
+  const { tabId } = request;
+  let { options } = request;
   const tab = await chrome.tabs.get(tabId);
   const access = checkUrlAccessibility(tab.url);
   if (!access.accessible || !tab.url) {
     throw new Error(access.restrictedReason ?? 'This page cannot be captured.');
   }
 
+  const framed = options.mode === 'full-page' ? await framedSite(tabId) : undefined;
+  const url = framed?.url ?? tab.url;
   const targetWidth =
     options.viewportPreset === 'custom'
       ? Math.max(320, Math.min(2560, options.customViewportWidth || 1440))
-      : VIEWPORT_PRESET_WIDTHS[options.viewportPreset];
+      : VIEWPORT_PRESET_WIDTHS[options.viewportPreset] ?? framed?.width;
 
-  if (options.viewportPreset !== 'current' && typeof targetWidth === 'number') {
+  if (typeof targetWidth === 'number') {
+    // A tab in the background gives no video to record.
+    options = { ...options, recordMotion: false, browserReference: false };
+    statusTabId = tabId;
     await ensureContentScriptInjected(tabId).catch(() => {}); // Shows the progress there.
     broadcastProgress({
       stage: 'PREPARING',
       percent: 4,
-      message: `Opening the page at ${targetWidth}px...`,
+      message: `Opening ${framed ? new URL(url).hostname : 'the page'} at ${targetWidth}px...`,
     });
     const doc = typeof chrome.debugger === 'undefined' ? undefined
-      : await captureInBackgroundTab(tab.url, tab, targetWidth, options, job);
+      : await captureInBackgroundTab(url, tab, targetWidth, options, job);
     if (doc) return doc;
     checkJob(job);
-    return captureInWindow(tab.url, targetWidth, request, job);
+    return captureInWindow(url, targetWidth, { ...request, options }, job);
   }
 
   // Standard capture directly in the active tab
+  const recording = options.recordMotion || options.browserReference;
   try {
     await ensureContentScriptInjected(tabId);
+    // Without video the content script samples screenshots of the tab instead.
+    if (recording) await startRecording(tabId, tab.windowId).catch(() => {});
     const thumbnail = await captureThumbnailSafe(tab.windowId);
     checkJob(job);
     const doc = await captureInContent(tabId, { type: 'RUN_CAPTURE_IN_CONTENT', options }, 'Website capture failed.');
     if (thumbnail) doc.metadata.thumbnailDataUrl = thumbnail;
     return doc;
   } finally {
+    // A capture started right after a cancel has a recording of its own.
+    if (recording && (!activeJob || activeJob === job)) await stopRecording();
     // Held when the user switched to another tab meanwhile.
     await releasePage(tabId);
   }
@@ -344,7 +396,8 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
   }
 
   if (msg.type === 'GET_CAPTURE_STATE') {
-    void restored.then(() => sendResponse({ ok: true, state: captureState }));
+    void restored.then(() => msg.watching ? captureState : stateForPopup())
+      .then(state => sendResponse({ ok: true, state }), () => sendResponse({ ok: true, state: captureState }));
     return true;
   }
 
@@ -372,11 +425,14 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
   if (msg.type === 'REQUEST_CAPTURE') {
     const job: CaptureJob = { tabId: msg.tabId };
     activeJob = job;
+    // The last outcome's badge would cover the progress on its tab.
+    for (const id of new Set([captureState.tabId, msg.tabId])) if (id !== undefined) void setBadge(null, '#69376F', id);
     // A recording of this same tab would show the progress note in its frames.
     statusTabId = msg.options.recordMotion || msg.options.browserReference ? undefined : msg.tabId;
     updateState({
       status: 'capturing',
       tabId: msg.tabId,
+      pageId: undefined,
       error: undefined,
       document: undefined,
       progress: { stage: 'PREPARING', percent: 2, message: 'Starting capture...' },
@@ -425,6 +481,7 @@ chrome.runtime.onMessage.addListener((msg: ExtensionMessage, sender, sendRespons
     updateState({
       status: 'selecting',
       tabId: msg.tabId,
+      pageId: undefined,
       error: undefined,
       progress: { stage: 'PREPARING', percent: 0, message: 'Select a section on the page...' },
     });

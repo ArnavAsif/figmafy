@@ -3,7 +3,7 @@ import type { ExtensionMessage } from '../utils/messages.js';
 const OFFSCREEN_URL = 'offscreen.html';
 let creating: Promise<void> | null = null;
 
-async function ensureOffscreen(): Promise<void> {
+export async function ensureOffscreen(): Promise<void> {
   const url = chrome.runtime.getURL(OFFSCREEN_URL);
   const contexts = await chrome.runtime.getContexts({
     contextTypes: [chrome.runtime.ContextType.OFFSCREEN_DOCUMENT],
@@ -12,8 +12,8 @@ async function ensureOffscreen(): Promise<void> {
   if (contexts.length) return;
   creating ??= chrome.offscreen.createDocument({
     url: OFFSCREEN_URL,
-    reasons: [chrome.offscreen.Reason.CLIPBOARD],
-    justification: 'Copy a captured design as Figma paste data when Claude asks for it.',
+    reasons: [chrome.offscreen.Reason.CLIPBOARD, chrome.offscreen.Reason.USER_MEDIA],
+    justification: 'Copy a captured design as Figma paste data when Claude asks for it, and record motion on the captured tab.',
   }).finally(() => {
     creating = null;
   });

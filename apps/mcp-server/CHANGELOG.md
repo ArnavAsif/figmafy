@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.8.27
+
+- Vertical text ("Follow Us" beside a page, side tabs) stands vertically in Figma, as editable text. It was written horizontally, upside down when the site also turned it.
+- Endless fades (a scroll hint's dot, blinking lights, fluttering wings) are captured at their clearest instead of at a random moment, when they were faint or missing. Slideshows and button ripples stay as they stand.
+- Mirrored elements that are also tilted in 3D keep their flip.
+
+## 1.8.26
+
+- Mirrored parts of a page are mirrored in Figma: shape dividers (drips, waves), pictures, backgrounds, icons, `::before`/`::after`, gradients and text flipped with `scaleX(-1)`, `scaleY(-1)`, `scale: -1 1` or `rotateX/rotateY(180deg)`. They were upside down, or turned by 180 degrees. They use Figma's own flip, so they stay editable.
+- A flip card shows the face the page shows, not its hidden back.
+- A box with only some round corners no longer gets four.
+
+## 1.8.25
+
+- The popup stays with you while motion is recorded. Chrome closes the toolbar popup when a tab recording starts, and the recorder inside it ended with it. Motion is now recorded in the background, and the popup comes back with its progress.
+- Motion GIFs and the browser reference are read from the tab at its own size. They could get black bars around the page, a wrong position and only a few frames.
+- Theme previews (ThemeForest "full screen preview") and other pages that only show a website in a frame are captured as that website, over its full height. Chrome asks once for website access. Motion GIFs are not recorded for these pages.
+- The OK or ! on the toolbar icon and the finished result belong to the page they were made from. Another tab, a new page or a reload starts fresh.
+- Icons and arrows drawn with `::before` and `::after` (menu arrows, cart and grid icons) stand exactly where the browser draws them, measured on the page instead of worked out from the CSS.
+- A menu link with padding and no arrow keeps its height beside the links that have one, link text beside an arrow is never lost, and labels in links with a tall line sit on the page's baseline.
+
 ## 1.8.24
 
 - Text keeps the website's font family with a real weight. Font files often carry the weight in their family name (Google's Poppins Medium is "Poppins Medium", its variable Figtree is "Figtree Light"), and Figma then listed "Inter Bold" or "Figtree Light" as a new, missing font. They are now Inter Bold, Poppins Medium and Figtree at each text's own weight, also for pages that name one CSS family per weight (`Inter-Bold`) and for hashed names (`__Inter_a1b2c3`). Styles are spelled as Figma lists them (Inter "Semi Bold", every other Google font "SemiBold"), and the weight is the one the browser draws.

@@ -166,19 +166,17 @@ async function readVisual(video: HTMLVideoElement, request: VisualRequest,
     width: gif.width * width / w, height: gif.height * height / h };
 }
 
-export async function startVisualCapture(tabId: number, signal: AbortSignal) {
-  // The active window now contains Figmafy. Record the original website tab.
-  const streamId = await new Promise<string>((resolve, reject) => {
-    chrome.tabCapture.getMediaStreamId({ targetTabId: tabId }, (id) => {
-      if (id) resolve(id);
-      else reject(new Error(chrome.runtime.lastError?.message ?? 'Tab recording unavailable.'));
-    });
-  });
-  signal.throwIfAborted();
+/**
+ * Answers the tab's CAPTURE_VISUAL requests from its stream until `signal`
+ * aborts. `size` is the tab's own in device pixels: Chrome fills any larger
+ * limit, with black bars around the page and frames that take 0.3 s to read.
+ */
+export async function startVisualCapture(tabId: number, streamId: string,
+  size: { width: number; height: number }, signal: AbortSignal) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: false,
     video: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: streamId,
-      maxWidth: 4096, maxHeight: 4096, maxFrameRate: 30 } } as MediaTrackConstraints,
+      maxWidth: size.width, maxHeight: size.height, maxFrameRate: 30 } } as MediaTrackConstraints,
   });
   const video = document.createElement('video');
   video.muted = true;

@@ -140,6 +140,8 @@ export interface RawGeometry {
   transformOrigin?: string;
   /** Clockwise angle of an element that was turned upright to be measured. */
   rotation?: number;
+  /** It was also drawn upside down before that rotation. */
+  mirrored?: boolean;
   /** Untransformed CSS layout box dimensions (HTMLElement.offsetWidth/offsetHeight) for accurate rotated/skewed reconstruction */
   offsetWidth?: number;
   offsetHeight?: number;
