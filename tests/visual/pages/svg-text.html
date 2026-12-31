@@ -1,0 +1,33 @@
+<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;font:13px Arial;background:#fff;color:#555}
+.g{display:grid;grid-template-columns:repeat(6,200px);gap:14px;padding:14px}.c{height:230px;position:relative;background:#eef}.c>p{margin:0;height:20px;font-size:11px}
+.b{position:absolute;left:40px;top:50px;width:130px;height:130px}
+.ct svg{width:100%;height:100%;overflow:visible}.ct text{font-size:20px;fill:#666;font-family:Arial;font-weight:400;letter-spacing:.5px}
+.f{position:absolute;left:60px;top:40px;color:#e60;font:18px Georgia}
+.v{writing-mode:vertical-rl}.r{transform:rotate(180deg)}
+.el{transform:perspective(20px) rotateZ(-90deg) rotateX(0) rotateY(0) translate(0,0) scale(1)}.w,.ch{display:inline-block;position:relative}
+.ln{position:relative;padding-right:0}.ln::after{content:"";position:absolute;width:1px;height:130px;right:-8px;top:-20px;background:#e60}
+</style><div class=g id=g></div><script>let h='';const add=(n,x)=>h+=`<div class=c><p>${n}</p>${x}</div>`;
+const T='Raw Honey ✶ Nature ✶ Hill Honey ✶ 100%pure✶ Honey ✶ ';let k=0;
+const P=(cls,vb='0 0 150 150',css='')=>{k++;return `<div class="b ct ${cls}"><svg viewBox="${vb}" style="${css}"><defs><path id="p${k}" d="M75,75 m-60,0 a60,60 0 1,1 120,0 a60,60 0 1,1 -120,0"/></defs><text><textPath href="#p${k}" textLength="370">${T}</textPath></text></svg></div>`};
+add('textPath',P(''));
+add('textPath xlink, currentColor',P('').replace('href=','xlink:href=').replace('<text>','<text style="fill:currentColor">'));add('path not in defs',P('').replace('<defs>','').replace('</defs>','').replace('<path ','<path fill="none" '));
+const letters=(cls)=>`<div class="b ${cls}" style="font-size:15px">`+[...'Raw Honey * Nature * Hill Honey * 100%pure *'].map((c,i,a)=>`<span style="position:absolute;left:62px;top:0;height:65px;transform-origin:bottom center;transform:rotate(${i*360/a.length}deg)">${c==' '?'&nbsp;':c}</span>`).join('')+'</div>';
+add('spans circle',letters(''));
+const ch='Follow Us'.split(' ').map(w=>`<div class=w>${[...w].map(c=>`<div class=ch style="translate:none;rotate:none;scale:none;transform:translate(0px,0px)">${c}</div>`).join('')}</div>`).join(' ');
+add('v r',`<div class="f v r">Follow Us</div>`);add('v r span',`<div class="f v r"><span>Follow Us</span></div>`);add('v r a line',`<a class="f v r ln" href=#>Follow Us</a>`);
+add('v r split',`<div class="f v r">${ch}</div>`);add('v r split h5',`<div class=f><h5 class="v r" style="margin:0;font:inherit">${ch}</h5></div>`);
+add('elementor rotZ',`<div class="f el">Follow Us</div>`);add('elementor rotZ inner',`<div class="f el"><div><h2 style="margin:0;font:inherit;white-space:nowrap">Follow Us</h2></div></div>`);
+add('3d rotate',`<div class="f" style="transform:translate3d(0,0,1px) rotate(-90deg)">Follow Us</div>`);add('rot parent + split',`<div class="f" style="transform:rotate(-90deg)">${ch}</div>`);
+add('v + rotate prop',`<div class="f v" style="rotate:180deg">Follow Us</div>`);add('v parent r child',`<div class="f v"><span class="r w">Follow Us</span></div>`);
+add('v li gsap',`<ul class="f v" style="list-style:none;margin:0;padding:0"><li class=r>Follow Us<i style="display:block;width:1px;height:130px;background:#e60"></i></li></ul>`);
+add('v scaleXY -1',`<div class="f v" style="transform:scale(-1)">Follow Us</div>`);add('v rotate anim',`<div class="f v" style="animation:none;transform:rotate(-180deg)">Follow Us</div>`);
+add('v rotZ3d',`<div class="f v" style="transform:perspective(500px) rotateZ(180deg)">Follow Us</div>`);add('v scale prop -1',`<div class="f v" style="scale:-1">Follow Us</div>`);
+const X=(t,css='')=>`<div class=b style="width:150px"><svg viewBox="0 0 150 130" width=150 height=130 style="font-family:Arial;${css}">${t}</svg></div>`;
+add('outside box',P('','10 10 130 130').replace('>'+T,'>'+T));
+add('anchor+baseline',X('<text x=75 y=30 text-anchor=middle dominant-baseline=middle font-size=20 fill="#06c">Middle</text><text x=140 y=80 text-anchor=end font-size=24 style="fill:#c06;letter-spacing:3px">End</text>'));
+add('tspans',X('<text x=5 y=40 font-size=18 class=n>One <tspan fill=red font-weight=600>two</tspan>\n   <tspan x=5 dy=30 style="text-transform:uppercase">three</tspan></text>'));
+add('too long',X('<path id=lp d="M5 60 Q75 0 145 60" fill=none stroke="#ccc"/><text font-size=18><textPath href="#lp">This is far too long for it</textPath></text>'));
+add('emoji path',X('<path id=lq d="M5 60 Q75 0 145 60" fill=none /><text font-size=18><textPath href="#lq">Hot &#128293; deal</textPath></text>'));
+add('text transform',X('<g transform="translate(20 20)"><text transform="rotate(30)" font-size=20 opacity=.5>Turned</text></g>'));
+document.getElementById('g').innerHTML=h;</script>

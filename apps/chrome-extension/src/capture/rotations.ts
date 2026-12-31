@@ -49,8 +49,10 @@ export function rotationOf(style: CSSStyleDeclaration): ReturnType<typeof splitR
   const values = matrixValues(transform);
   if (values?.length === 16) {
     // Seen from behind (`rotateX(180deg)`, also a little tilted) it is mirrored.
+    // Turned within the page (Elementor's `perspective(0) rotateZ(-90deg)`) it is flat.
     const [a = 0, b = 0, , , c = 0, d = 0] = values;
-    return a * d - b * c < 0 ? splitRotation([a * x, b * y, c * x, d * y], extra) : undefined;
+    const flat = [2, 6, 8, 9].every(i => Math.abs(values[i]!) < 0.01);
+    return flat || a * d - b * c < 0 ? splitRotation([a * x, b * y, c * x, d * y], extra) : undefined;
   }
   if (values?.length !== 6) return undefined;
   const [a, b, c, d] = values as Matrix;

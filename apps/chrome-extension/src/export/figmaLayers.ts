@@ -147,7 +147,7 @@ function transform(node: DesignNode) {
 
 /** An emoji used as an icon: as text it would be an empty box until edited in Figma. */
 function symbolImage(node: DesignNode): DesignNode {
-  return { ...node, type: 'IMAGE', fills: [{ type: 'IMAGE', imageAssetId: symbolId(node), scaleMode: 'FILL', visible: true }] };
+  return { ...node, type: 'IMAGE', strokes: [], fills: [{ type: 'IMAGE', imageAssetId: symbolId(node), scaleMode: 'FILL', visible: true }] };
 }
 
 export function figmaLayers(

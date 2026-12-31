@@ -250,6 +250,7 @@ export function tryConsolidateRichText(
   const runs: TextStyleRange[] = [];
   const gradientBoxes: Array<RawElementNode['geometry'] | undefined> = [];
   let pendingSpace = false;
+  let mixedOutline = false;
   let lines: RichLine[] | undefined = [];
   const shifted: Array<{ run: TextStyleRange; at: RichLine; raised: boolean }> = [];
 
@@ -300,6 +301,8 @@ export function tryConsolidateRichText(
             top: l.top!, bottom: l.top! + l.height! })));
         }
 
+        // Figma outlines a whole text layer, never some of its words.
+        if (JSON.stringify(node.typography.textStroke) !== JSON.stringify(raw.typography.textStroke)) mixedOutline = true;
         gradientBoxes.push(activeFills?.length ? activeBox : undefined);
         runs.push({
           start,
@@ -329,7 +332,7 @@ export function tryConsolidateRichText(
       collect(child, raw.href, undefined);
     }
 
-  if (!fullText.trim() || runs.length === 0) return null;
+  if (mixedOutline || !fullText.trim() || runs.length === 0) return null;
   // Footnote marks and exponents: measure how far they stand off the line.
   const baseline = (l: RichLine) => l.top + (l.bottom - l.top) * 0.79;
   for (const { run, at, raised } of shifted) {

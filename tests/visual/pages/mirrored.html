@@ -1,0 +1,31 @@
+<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;font:13px Arial;background:#fff}
+.g{display:grid;grid-template-columns:repeat(8,150px);gap:14px;padding:14px}
+.c{height:104px;position:relative;background:#eef}.c>p{margin:0;height:20px;font-size:11px}
+.b{position:absolute;left:10px;top:24px;width:120px;height:70px}
+svg,img{display:block;width:100%;height:100%}
+.r180{transform:rotate(180deg)}.sy{transform:scaleY(-1)}.sx{transform:scaleX(-1)}.rx{transform:rotateX(180deg)}.ry{transform:rotateY(180deg)}.ind{scale:1 -1}.r90f{transform:rotate(30deg) scaleX(-1)}.el{transform:translateX(-50%) rotateY(180deg);position:relative;left:50%}
+.bg{background:var(--f) 0 0/100% 100%}
+.ps::before{content:"";position:absolute;inset:0;background:var(--f) 0 0/100% 100%}
+.psy::before{transform:scaleY(-1)}.psr::before{transform:rotate(180deg)}.psx::before{transform:rotateX(180deg)}
+.fc{perspective:600px}.fi{position:absolute;inset:0;transform-style:preserve-3d}.fi>*{position:absolute;inset:0;backface-visibility:hidden;color:#fff;padding:8px}.f{background:#060}.k{background:#006;transform:rotateY(180deg)}.tw{scale:-1 1}.ic{display:inline-block}</style><div class=g id=g></div><script>
+const S='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 70" preserveAspectRatio="none"><path fill="#600" d="M0 0H120V20H100V60H80V20H50V40H40V20H0Z"/></svg>';
+const U='data:image/svg+xml,'+encodeURIComponent(S);document.documentElement.style.setProperty('--f',`url("${U}")`);
+const cv=document.createElement('canvas');cv.width=120;cv.height=70;const q=cv.getContext('2d');q.fillStyle='#060';q.fill(new Path2D('M0 0H120V20H100V60H80V20H50V40H40V20H0Z'));const P=cv.toDataURL();
+const T=['','r180','sy','sx','rx','ry','ind','r90f'];let h='';const add=(n,x)=>h+=`<div class=c><p>${n}</p>${x}</div>`;
+for(const t of T)add('svg '+t,`<div class=b>${S.replace('<svg',`<svg class="${t}"`)}</div>`);
+for(const t of T)add('wrap>svg '+t,`<div class="b ${t}">${S}</div>`);
+for(const t of T)add('img '+t,`<div class=b><img class="${t}" src="${P}"></div>`);
+for(const t of T)add('wrap>img '+t,`<div class="b ${t}"><img src="${P}"></div>`);
+for(const t of T)add('bg '+t,`<div class="b bg ${t}"></div>`);
+add('r180>svg el',`<div class="b r180">${S.replace('<svg','<svg class=el')}</div>`);add('r180>svg sy',`<div class="b r180">${S.replace('<svg','<svg class=sy')}</div>`);add('sy>r180',`<div class="b sy">${S.replace('<svg','<svg class=r180')}</div>`);add('sy>sy',`<div class="b sy">${S.replace('<svg','<svg class=sy')}</div>`);
+add('::b',`<div class="b ps"></div>`);add('::b sy',`<div class="b ps psy"></div>`);add('::b r180',`<div class="b ps psr"></div>`);add('::b rx',`<div class="b ps psx"></div>`);
+add('path sy',`<div class=b>${S.replace('<path','<path style="transform:scaleY(-1);transform-origin:center"')}</div>`);add('path ry box',`<div class="b">${S.replace('<path','<path style="transform:rotateY(180deg);transform-origin:center"')}</div>`);
+add('el bottom flip',`<div class="b r180" >${S.replace('<path','<path style="transform:rotateY(180deg);transform-origin:center"')}</div>`);
+add('mask sy',`<div class="b sy" style="background:#600;-webkit-mask:var(--f) 0 0/100% 100%"></div>`);
+add('grad sy',`<div class="b sy" style="background:linear-gradient(#f00,#00f)"></div>`);add('radius sy',`<div class="b sy" style="background:#600;border-radius:30px 30px 0 0"></div>`);
+add('clip sy',`<div class="b sy" style="background:#600;clip-path:polygon(0 0,100% 0,50% 100%)"></div>`);add('text sx',`<div class="b sx">Text <b>bold</b></div>`);
+const F=(t)=>`<div class="b fc"><div class="fi ${t}"><div class=f>Front</div><div class=k>Back</div></div></div>`;
+add('flip card',F(''));add('flip card on',F('ry'));add('tw -scale-x',`<div class="b bg tw"></div>`);add('icon in text',`<div class=b>Go <i class="ic sx">&#10148;</i> on</div>`);
+add('r30 wrap text',`<div class="b r90f" style="background:#fc9">Mirrored</div>`);add('pad text sy',`<div class="b sy" style="padding:4px 4px 30px 20px">Pad</div>`);
+document.getElementById('g').innerHTML=h;</script>

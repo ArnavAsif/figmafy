@@ -117,8 +117,12 @@ export function editableShapes(markup: string, node: DesignNode): SvgShape[] | n
     const ty = (node.height - box.height * sy) / 2 - box.y * sy;
     const shapes: SvgShape[] = [];
     function visit(el: Element, inherited: Record<string, string>, transform: string) {
-      if (['title', 'desc', 'metadata'].includes(el.localName)) return;
-      if (el.hasAttribute('style') || ['filter', 'mask', 'clip-path', 'stroke-dasharray', 'vector-effect', 'marker-end', 'marker-start']
+      // What is defined but used by nothing here is not drawn.
+      if (['title', 'desc', 'metadata', 'defs'].includes(el.localName)) return;
+      // What else CSS says about the root (fonts, animations, sizes) is in its box already.
+      const styled = el === svg ? /fill|stroke|filter|mask|clip|opacity|transform|display|visibility/.test(el.getAttribute('style') ?? '')
+        : el.hasAttribute('style');
+      if (styled || ['filter', 'mask', 'clip-path', 'stroke-dasharray', 'vector-effect', 'marker-end', 'marker-start']
         .some((key) => el.hasAttribute(key))) throw new Error('Complex SVG');
       if (el.getAttribute('display') === 'none' || el.getAttribute('visibility') === 'hidden') return;
       const style = { ...inherited };

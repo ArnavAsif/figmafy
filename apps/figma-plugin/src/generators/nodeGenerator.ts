@@ -203,6 +203,7 @@ async function createTextNode(
     }
   }
 
+  applyStrokes(textNode, node.strokes, scale);
   applyEffects(textNode, node.effects, scale);
   applyBlendMode(textNode, node.blendMode);
   applyRotation(textNode, node);
@@ -398,7 +399,8 @@ function fitSvgFrameToNodeBox(
 
   svgFrame.name = node.name || 'Vector';
   svgFrame.opacity = Math.max(0, Math.min(1, node.opacity));
-  if (node.clipping) svgFrame.clipsContent = true;
+  // `overflow: visible`: a round badge may draw past its box.
+  svgFrame.clipsContent = node.clipping || node.metadata?.sourceTag !== 'svg';
   svgFrame.resize(targetW, targetH);
   applyEffects(svgFrame, node.effects, scale);
   applyBlendMode(svgFrame, node.blendMode);

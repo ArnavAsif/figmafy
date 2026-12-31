@@ -67,7 +67,14 @@ async function drawSymbol(node: DesignNode): Promise<Uint8Array> {
   ctx.textAlign = center ? 'center' : right ? 'right' : 'left';
   const text = node.text!.trim();
   const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = ctx.measureText(text);
-  ctx.fillText(text, center ? node.width / 2 : right ? node.width : 0, (node.height - up - down) / 2 + up);
+  const at = [text, center ? node.width / 2 : right ? node.width : 0, (node.height - up - down) / 2 + up] as const;
+  ctx.fillText(...at);
+  const [outline] = node.strokes;
+  if (outline) {
+    ctx.strokeStyle = `rgba(${[outline.color.r, outline.color.g, outline.color.b].map(c => Math.round(c * 255)).join()},${outline.color.a})`;
+    ctx.lineWidth = outline.weight;
+    ctx.strokeText(...at);
+  }
   const png = await canvas.convertToBlob({ type: 'image/png' });
   return new Uint8Array(await png.arrayBuffer());
 }

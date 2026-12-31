@@ -240,6 +240,8 @@ export function extractTypography(
     }
   }
 
+  const strokeWidth = px(style.getPropertyValue('-webkit-text-stroke-width'));
+
   return {
     fontFamily,
     fontSize,
@@ -261,6 +263,7 @@ export function extractTypography(
     textShadow: style.textShadow || 'none',
     fontVariationSettings: style.fontVariationSettings || 'normal',
     webkitTextFillColor: style.getPropertyValue('-webkit-text-fill-color') || undefined,
+    ...(strokeWidth > 0 && { textStroke: { width: strokeWidth, color: style.getPropertyValue('-webkit-text-stroke-color') } }),
     color: style.color || 'rgb(0, 0, 0)',
     whiteSpace: style.whiteSpace || 'normal',
     wordBreak: style.wordBreak || 'normal',

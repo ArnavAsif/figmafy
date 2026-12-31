@@ -1,4 +1,4 @@
-import type { RawTypography, RGBA, TypographyStyle } from '@web2figma/shared-schema';
+import type { RawTypography, RGBA, Stroke, TypographyStyle } from '@web2figma/shared-schema';
 import { parseCssColor } from './colorParser.js';
 
 const GENERIC_FAMILIES = new Set([
@@ -197,6 +197,12 @@ export interface TypographyContext {
   isButtonLabel?: boolean;
 }
 
+/** The outline of `-webkit-text-stroke`. Browsers draw it centred on the letters' edge, over their fill. */
+export function textStrokes({ textStroke }: RawTypography): Stroke[] {
+  const color = textStroke && parseCssColor(textStroke.color);
+  return color && color.a > 0 ? [{ color, weight: textStroke.width, align: 'CENTER' }] : [];
+}
+
 export function mapTypography(
   raw: RawTypography,
   context: TypographyContext = {},
@@ -204,7 +210,9 @@ export function mapTypography(
   const { primary, fallbacks } = parseFontStack(raw.fontFamily);
   const fontSize = Number.isFinite(raw.fontSize) && raw.fontSize > 0 ? raw.fontSize : 16;
   const lineHeight = parseLineHeight(raw.lineHeight, fontSize);
-  const color = parseCssColor(raw.color) ?? { r: 0.07, g: 0.09, b: 0.13, a: 1 };
+  // Clear letters are only a trick for gradient text, unless an outline shows them.
+  const fill = parseCssColor(raw.webkitTextFillColor);
+  const color = (fill && (fill.a > 0 || raw.textStroke) ? fill : parseCssColor(raw.color)) ?? { r: 0.07, g: 0.09, b: 0.13, a: 1 };
   const fontStyle =
     raw.fontStyle.toLowerCase().includes('italic') || raw.fontStyle.toLowerCase().includes('oblique')
       ? 'ITALIC'

@@ -289,6 +289,23 @@ describe('1.8.21 carousels show every card', () => {
     expect(page.track.children).toHaveLength(4);
   });
 
+  it('1.8.29 keeps a marquee whole, with its filled and outlined twins', () => {
+    const outlined = (id: string, x: number, text: string) => {
+      const item = card(id, x, text);
+      item.children[0]!.strokes = [{ color: { r: 1, g: 0, b: 0, a: 1 }, weight: 1, align: 'CENTER' }];
+      return item;
+    };
+    const twins = (from: number, classes: string[] = []) => ['a', 'b'].flatMap((text, n) => [
+      card(`${text}${from}`, from + n * 840, text, classes), outlined(`${text}${from}-o`, from + n * 840 + 420, text)]);
+    const marquee = slider([...twins(-420), ...twins(1260)]);
+    expect(revealCarousels(marquee.root)).toBe(0);
+    expect(marquee.track.children).toHaveLength(8);
+    // A slider library's copy that shows stays as well, or the row has a hole.
+    const looped = slider([card('copy', 0, 'c', ['slick-cloned']), card('a', 420, 'a'), card('b', 840, 'b'), card('c', 1260, 'c')]);
+    expect(revealCarousels(looped.root)).toBe(1);
+    expect(looped.track.children.map(c => c.id)).toEqual(['copy', 'a', 'b']);
+  });
+
   it('drops loop copies and moves cards scrolled past on the left after the last one', () => {
     const page = slider([
       card('clone', -420, 'c', ['swiper-slide-duplicate']),

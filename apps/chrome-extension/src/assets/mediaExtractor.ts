@@ -1,3 +1,4 @@
+import { outlineSvgText } from '../capture/svgText.js';
 import {
   AssetRegistry,
   createDataUri,
@@ -390,6 +391,16 @@ async function rasterizeSvgWithImagesToPng(
   return null;
 }
 
+/** The CSS transform of an SVG shape as an attribute, which includes its origin. */
+function transformAttribute(computed: CSSStyleDeclaration): string | undefined {
+  if (!computed.transform?.startsWith('matrix') || typeof DOMMatrix === 'undefined') return undefined;
+  const [ox = 0, oy = 0] = computed.transformOrigin.split(' ').map(parseFloat);
+  if (!Number.isFinite(ox) || !Number.isFinite(oy)) return undefined;
+  // SVG draws a 3D half turn (Elementor's flipped dividers) flat.
+  const { a, b, c, d, e, f } = new DOMMatrix().translate(ox, oy).multiply(new DOMMatrix(computed.transform)).translate(-ox, -oy);
+  return `matrix(${[a, b, c, d, e, f].join(', ')})`;
+}
+
 /**
  * Serializes an inline <svg> element while preserving resolved dimensions and currentColor.
  */
@@ -422,19 +433,12 @@ export function extractInlineSvg(
           copy.setAttribute(key, value.replace(/url\(\s*"?[^"#)]*#([^")]+)"?\s*\)/, 'url(#$1)'));
         }
       }
-      // CSS transforms use a separate origin, while SVG matrix() includes it.
-      if (computed.transform?.startsWith('matrix') && typeof DOMMatrix !== 'undefined') {
-        const [ox = 0, oy = 0] = computed.transformOrigin.split(' ').map(parseFloat);
-        if (Number.isFinite(ox) && Number.isFinite(oy)) {
-          const matrix = new DOMMatrix().translate(ox, oy)
-            .multiply(new DOMMatrix(computed.transform)).translate(-ox, -oy);
-          // SVG draws a 3D half turn (Elementor's flipped dividers) flat.
-          const { a, b, c, d, e, f } = matrix;
-          copy.style.removeProperty('transform');
-          copy.style.removeProperty('transform-origin');
-          copy.removeAttribute('transform-origin');
-          copy.setAttribute('transform', `matrix(${[a, b, c, d, e, f].join(', ')})`);
-        }
+      const matrix = transformAttribute(computed);
+      if (matrix) {
+        copy.style.removeProperty('transform');
+        copy.style.removeProperty('transform-origin');
+        copy.removeAttribute('transform-origin');
+        copy.setAttribute('transform', matrix);
       }
       if (!copy.style.length) copy.removeAttribute('style');
       if (computed.display === 'none' || computed.visibility === 'hidden') copy.remove();
@@ -450,10 +454,26 @@ export function extractInlineSvg(
       const computed = window.getComputedStyle(text);
       const copy = copies[index];
       if (!copy) return;
-      for (const key of ['font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing']) {
+      for (const key of ['font-family', 'font-size', 'font-weight', 'font-style', 'letter-spacing',
+        'fill', 'fill-opacity', 'text-anchor', 'dominant-baseline']) {
         const value = computed.getPropertyValue(key);
-        if (value && value !== 'normal') copy.setAttribute(key, value);
+        if (!value || value === 'normal' || value.includes('url(')) continue;
+        copy.style.removeProperty(key);
+        copy.setAttribute(key, value);
       }
+    });
+    texts.forEach((text, index) => {
+      if (text.localName !== 'text' || text.closest('defs,symbol,mask,clipPath,pattern,marker')) return;
+      const paths = outlineSvgText(text as SVGTextElement);
+      if (!paths) return;
+      const computed = window.getComputedStyle(text);
+      const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+      const matrix = transformAttribute(computed);
+      if (matrix) group.setAttribute('transform', matrix);
+      if (Number(computed.opacity) < 1) paths.forEach(path =>
+        path.setAttribute('opacity', String(Number(computed.opacity) * Number(path.getAttribute('opacity') ?? 1))));
+      group.append(...paths);
+      copies[index]?.replaceWith(group);
     });
   }
 

@@ -5,8 +5,8 @@ import type { DesignNode } from '@web2figma/shared-schema';
  * width they show. A design file should show every card, so a clipped box
  * whose row of cards runs past its edges stops clipping, as does every
  * ancestor that would still cut the row off. Copies made for looping
- * (`swiper-slide-duplicate`, `slick-cloned`, a marquee's second set) are left
- * out, so each card appears once.
+ * (`swiper-slide-duplicate`, `slick-cloned`) are left out where they do not
+ * show, so each card appears once. A marquee stays as the visitor sees it.
  */
 
 const MAX_ITEMS = 60;
@@ -18,7 +18,8 @@ interface Placed { node: DesignNode; left: number; right: number; top: number; b
 function signature(node: DesignNode): string {
   const parts: string[] = [];
   (function walk(n: DesignNode) {
-    if (n.text?.trim()) parts.push(n.text.trim());
+    // The same words filled and outlined are two items of a marquee, not copies.
+    if (n.text?.trim()) parts.push(n.text.trim(), JSON.stringify([n.fills, n.strokes]));
     if (n.imageAssetId) parts.push(`i:${n.imageAssetId}`);
     if (n.svgAssetId) parts.push(`s:${n.svgAssetId}`);
     for (const fill of n.fills) if (fill.type === 'IMAGE') parts.push(`i:${fill.imageAssetId}`);
@@ -59,11 +60,22 @@ function findRow(box: DesignNode) {
   return undefined;
 }
 
-/** The items to show, without loop copies. */
+const isClone = (i: Placed) => (i.node.metadata?.sourceClasses ?? []).some(c => CLONE.test(c));
+
+/** A row that repeats itself without a slider library's copies: a marquee or ticker. */
+function isMarquee(items: Placed[]): boolean {
+  if (items.some(isClone)) return false;
+  const keys = items.map(i => signature(i.node));
+  if (keys.some(key => !key)) return false;
+  const period = keys.findIndex((_, p) => p > 0 && keys.every((key, i) => i < p || key === keys[i - p]));
+  return period > 0 && keys.length >= 2 * period;
+}
+
+/** The items to show, without loop copies. What the visitor sees always stays, or the row gets a hole. */
 function originals(items: Placed[], width: number): Placed[] {
   let keep = items;
-  const original = keep.filter(i => !(i.node.metadata?.sourceClasses ?? []).some(c => CLONE.test(c)));
-  if (original.length >= 1) keep = original;
+  const original = keep.filter(i => !isClone(i));
+  if (original.length >= 1) keep = items.filter(i => !isClone(i) || !hidden(i, width));
   const groups = new Map<string, Placed[]>();
   for (const item of keep) {
     const key = signature(item.node);
@@ -73,9 +85,9 @@ function originals(items: Placed[], width: number): Placed[] {
   const drop = new Set<Placed>();
   for (const same of groups.values()) {
     if (same.length < 2) continue;
-    // The copy the visitor sees first: the one at or right of the box's left edge.
-    const shown = same.find(i => i.left >= -1 && i.left < width) ?? same.find(i => i.left >= -1) ?? same[same.length - 1]!;
-    for (const item of same) if (item !== shown) drop.add(item);
+    const seen = same.filter(i => !hidden(i, width));
+    const next = same.find(i => i.left >= -1) ?? same[same.length - 1]!;
+    for (const item of same) if (seen.length ? !seen.includes(item) : item !== next) drop.add(item);
   }
   keep = keep.filter(i => !drop.has(i));
   // Very long scrollers: keep the cards from the first one shown.
@@ -197,7 +209,7 @@ export function revealCarousels(root: DesignNode): number {
   const visit = (node: DesignNode, absX: number, absY: number, ancestors: Array<{ node: DesignNode; absX: number; absY: number }>) => {
     if (node.clipping && node.type !== 'TEXT' && node.children.length) {
       const found = findRow(node);
-      const items = found ? originals(skipPending(found.track, found.items, node.width), node.width) : [];
+      const items = found && !isMarquee(found.items) ? originals(skipPending(found.track, found.items, node.width), node.width) : [];
       const off = items.filter(i => hidden(i, node.width)).reduce((sum, i) => sum + i.right - i.left, 0);
       // Only when a card of its own is cut off: a marquee repeats what
       // already shows, and stays as the visitor sees it.

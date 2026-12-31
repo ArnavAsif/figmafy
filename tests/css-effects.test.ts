@@ -10,7 +10,9 @@ import { clearestTime } from '../apps/chrome-extension/src/capture/captureState.
 import { legacyClip, readGradientMask } from '../apps/chrome-extension/src/capture/cssMask.js';
 import { rotationOf, splitRotation, uprightRotations } from '../apps/chrome-extension/src/capture/rotations.js';
 import { CaptureStateMachine } from '../apps/chrome-extension/src/capture/stateMachine.js';
+import { svgNeedsPixels } from '../apps/chrome-extension/src/capture/svgPixels.js';
 import { figmaLayers } from '../apps/chrome-extension/src/export/figmaLayers.js';
+import { editableShapes } from '../apps/chrome-extension/src/export/figmaVectors.js';
 import { applyRotation } from '../apps/figma-plugin/src/generators/paintApplier.js';
 import { isTiledGradient } from '../packages/converter/src/backgroundLayers.js';
 
@@ -208,6 +210,50 @@ describe('1.8.26 mirrored elements', () => {
     const layer = {} as LayoutMixin;
     applyRotation(layer, drip);
     expect(layer.relativeTransform).toEqual([[1, 0, 0], [0, -1, 0]]);
+  });
+});
+
+describe('1.8.29 outlined text', () => {
+  it('keeps clear letters with an outline as text with a stroke, apart from the words beside it', async () => {
+    document.body.innerHTML = '<p id="line">Forest <span id="outlined">honey</span></p>';
+    assignRect('#line', 0, 0, 300, 40);
+    assignRect('#outlined', 120, 0, 100, 40);
+    const restore = withStyles({ outlined: { color: 'rgb(255, 102, 0)', '-webkit-text-fill-color': 'rgba(0, 0, 0, 0)',
+      '-webkit-text-stroke-width': '1px', '-webkit-text-stroke-color': 'rgb(255, 102, 0)' } });
+    const design = await capture();
+    restore();
+    const text = find(design.root, n => n.text === 'honey')!;
+    expect(text.strokes).toMatchObject([{ weight: 1, align: 'CENTER', color: { r: 1, g: 0.4, b: 0, a: 1 } }]);
+    expect(text.typography!.color.a).toBe(0);
+    expect(find(design.root, n => n.text === 'Forest')!.strokes).toEqual([]);
+    expect(figmaLayers(design.root, new Map() as never).find(n => n.name === text.name && n.type === 'TEXT'))
+      .toMatchObject({ strokeWeight: 1, strokeAlign: 'CENTER', strokePaints: [{ type: 'SOLID' }] });
+  });
+});
+
+describe('1.8.28 text in SVGs and 3D turns', () => {
+  it('turns an element upright that a 3D transform turns within the page', () => {
+    const turned = (transform: string) => rotationOf({ transform, rotate: 'none', scale: 'none' } as CSSStyleDeclaration);
+    expect(turned('matrix3d(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1)')).toMatchObject({ mirrored: false });
+    expect(turned('matrix3d(0, -1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 1)')!.angle).toBeCloseTo(-90);
+    expect(turned('matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 4, 0, 1)')?.angle ?? 0).toBeCloseTo(0);
+  });
+
+  it('keeps the colour CSS gives to SVG text, and text on a path as a picture when it has no shapes', () => {
+    document.body.innerHTML = '<svg id="badge" viewBox="0 0 90 90"><text id="round"><textPath href="#p">Raw Honey</textPath></text></svg>';
+    const restore = withStyles({ round: { fill: 'rgb(102, 102, 102)', 'text-anchor': 'middle' } });
+    const markup = inline('#badge', 90, 90);
+    restore();
+    expect(markup).toMatch(/<text[^>]* fill="rgb\(102, 102, 102\)"[^>]* text-anchor="middle"/);
+    expect(svgNeedsPixels(document.querySelector('#badge')!, markup)).toBe(true);
+    expect(svgNeedsPixels(document.querySelector('#badge')!, '<svg><path d="M0 0"/></svg>')).toBe(false);
+  });
+
+  it('keeps shapes editable beside definitions and harmless CSS on the root', () => {
+    const shapes = (style: string) => editableShapes(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" style="${style}"><defs><linearGradient id="g"/></defs><path d="M0 0H9V9Z"/></svg>`,
+      { width: 10, height: 10 } as DesignNode);
+    expect(shapes('animation: 9s linear spin; font-family: Arial')).toHaveLength(1);
+    expect(shapes('opacity: 0.5')).toBeNull();
   });
 });
 

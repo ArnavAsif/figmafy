@@ -1,0 +1,31 @@
+<!doctype html><meta charset=utf-8><style>
+*{box-sizing:border-box}body{margin:0;font:13px Arial;background:#fff;color:#333}
+.g{display:grid;grid-template-columns:repeat(7,170px);gap:14px;padding:14px}.c{height:230px;position:relative;background:#eef}.c>p{margin:0;height:20px;font-size:11px}
+.f{color:#e60;font:18px Georgia}.p{position:absolute;left:60px;top:40px}.v{writing-mode:vertical-rl}.l{writing-mode:vertical-lr}.r{transform:rotate(180deg)}.n{transform:rotate(-90deg)}
+h6,ul{margin:0;padding:0;list-style:none;font:inherit}a{color:inherit;text-decoration:none}
+.i{width:34px;height:34px;border:1px solid #ccc;border-radius:50%;display:flex;align-items:center;justify-content:center;font:12px Arial;color:#333}
+.col{position:absolute;left:30px;top:26px;display:flex;flex-direction:column;align-items:center;gap:8px}
+.ab{position:relative}.ab::before,.aa::after{content:"";position:absolute;background:#e60;width:1px;height:130px;left:-14px;top:-20px}
+.hb::before{content:"";position:absolute;background:#e60;height:1px;width:130px;left:-20px;top:-8px}
+.fl{display:flex;align-items:center;gap:8px}.fl::after{content:"";background:#e60;width:1px;height:50px}.hl{display:inline-flex;align-items:center;gap:8px}.hl::after{content:"";background:#e60;height:1px;width:50px}
+</style><div class=g id=g></div><script>
+let h='';const add=(n,x)=>h+=`<div class=c><p>${n}</p>${x}</div>`,T='Follow Us',I='<div class=i>f</div>',J='<div class=i>x</div>';
+const col=x=>`<div class=col>${I}${x}${J}</div>`;
+add('column, v r',col(`<div class="f v r">${T}</div>`));add('column, v r ::before',col(`<div class="f v r ab">${T}</div>`));add('column, h6 span',col(`<h6 class="f v r"><span>${T}</span></h6>`));
+add('column, n',col(`<div style="height:90px;display:flex;align-items:center"><div class="f n hb" style="white-space:nowrap;position:relative">${T}</div></div>`));
+add('column, n ::after',col(`<div style="height:140px;display:flex;align-items:center"><div class="f n hl" style="white-space:nowrap">${T}</div></div>`));
+add('column, v fl',col(`<div class="f v fl">${T}</div>`));add('column, v r fl',col(`<div class="f v r fl">${T}</div>`));
+add('sideways-lr',`<div class="f p" style="writing-mode:sideways-lr">${T}</div>`);add('sideways-rl r',`<div class="f p r" style="writing-mode:sideways-rl">${T}</div>`);add('tb-rl',`<div class="f p r" style="writing-mode:tb-rl">${T}</div>`);
+add('border line',`<div class="f p v r" style="border-left:1px solid;padding:20px 8px">${T}</div>`);add('border right',`<div class="f p v" style="border-right:1px solid;padding:20px 8px">${T}</div>`);add('hr sibling',`<div class="p" style="display:flex;gap:10px"><div class="f v r">${T}</div><i style="width:1px;height:130px;background:#e60"></i></div>`);
+add('v row of icons',`<div class="p v r" style="display:flex;gap:10px;align-items:center"><span class=f>${T}</span><a class=i>f</a><a class=i>x</a></div>`);
+add('n row, icons back',`<div class="p" style="transform:rotate(-90deg);transform-origin:0 0;top:200px;left:40px;display:flex;gap:10px;align-items:center"><span class=f style="white-space:nowrap">${T}</span><a class=i style="transform:rotate(90deg)">f</a><a class=i style="transform:rotate(90deg)">x</a></div>`);
+add('n origin left',`<div class="f p" style="transform:rotate(-90deg);transform-origin:left bottom;top:120px;white-space:nowrap">${T}</div>`);add('n translate',`<div class="f p" style="transform:translate(-50%,-50%) rotate(-90deg);left:80px;top:110px;white-space:nowrap">${T}</div>`);
+add('90 then 180',`<div class="p r"><div class="f" style="transform:rotate(90deg);white-space:nowrap">${T}</div></div>`);add('v in r in n',`<div class="p r"><div class=r><div class="f v r">${T}</div></div></div>`);
+add('matrix3d v r',`<div class="f p v" style="transform:translate3d(0,4px,0) rotate(180deg)">${T}</div>`);add('matrix3d scaled',`<div class="f p" style="transform:translate3d(0,40px,0) rotate(-90deg) scale(.8);white-space:nowrap">${T}</div>`);
+add('persp parent',`<div class=p style="perspective:500px"><div class="f v" style="transform:rotateZ(180deg)">${T}</div></div>`);add('will-change 3d',`<div class=p style="transform:translate3d(0,0,0);will-change:transform"><div class="f v r">${T}</div></div>`);
+add('v flip',`<div class="f p v" style="transform:scaleX(-1) scaleY(-1)">${T}</div>`);add('v rotateX rotateY',`<div class="f p v" style="transform:rotateX(180deg) rotateY(180deg)">${T}</div>`);
+add('v two texts',`<div class="f p v r">Follow <b>Us</b></div>`);add('v br',`<div class="f p v r">Follow<br>Us</div>`);add('v upper',`<div class="f p v r" style="text-transform:uppercase;letter-spacing:3px;font:600 13px Arial">${T}</div>`);
+add('v button',`<button class="p v r" style="background:#e60;color:#fff;border:0;padding:14px 8px;font:15px Arial">${T}</button>`);add('v link in li',`<ul class="p f"><li class="v r"><a href=#>${T}</a></li></ul>`);
+add('v lines',`<div class="f p v" style="height:110px;line-height:26px">Follow us on every network</div>`);add('v fixed width',`<div class="f p v r" style="width:60px;height:150px;text-align:center;line-height:60px;border:1px solid #ccc">${T}</div>`);
+add('v tall centred',`<div class="f p v r" style="width:40px;height:150px;display:flex;align-items:center;justify-content:center;border:1px solid #ccc">${T}</div>`);add('r 45',`<div class="f p" style="transform:translate3d(0,40px,0) rotate(45deg)">${T}</div>`);add('-90 3d icons',`<div class=p style="transform:translate3d(0,60px,0) rotate(-90deg)"><span class=f style="white-space:nowrap">${T}</span></div>`);
+document.getElementById('g').innerHTML=h;</script>

@@ -429,6 +429,7 @@ function extractVisibleInteractiveText(
         const style = styleCache.get(parent);
         const color = style.getPropertyValue('-webkit-text-fill-color') || style.color;
         if (parseCssColor(color)?.a === 0 && !style.backgroundClip?.includes('text') &&
+            !(parseFloat(style.getPropertyValue('-webkit-text-stroke-width')) > 0) &&
             (!style.textShadow || style.textShadow === 'none')) return;
       }
       const t = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
@@ -1013,6 +1014,7 @@ export async function traverseDomTree(
     const scale = parentScale * textScale(style);
     if (scale > 0 && Number.isFinite(scale) && Math.abs(scale - 1) > 0.001) {
       typography.fontSize *= scale;
+      if (typography.textStroke) typography.textStroke.width *= scale;
       for (const key of ['letterSpacing', 'wordSpacing', 'lineHeight', 'textIndent'] as const) {
         const value = typography[key];
         if (value?.endsWith('px')) typography[key] = parseFloat(value) * scale + 'px';
@@ -1403,7 +1405,7 @@ export async function traverseDomTree(
       textNodes += 1;
     }
     if (tag === 'svg' && media?.kind === 'svg' && rect.width >= 16 && rect.height >= 16 &&
-        svgNeedsPixels(el as SVGSVGElement)) {
+        svgNeedsPixels(el as SVGSVGElement, media.svgMarkup)) {
       pixelSvgs.set(el as SVGSVGElement, node);
     }
     return node;

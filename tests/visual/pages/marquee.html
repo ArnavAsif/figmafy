@@ -1,0 +1,27 @@
+<!doctype html><meta charset=utf-8><style>
+@font-face{font-family:Up;src:local("Trebuchet MS");font-weight:400;font-style:normal}
+*{box-sizing:border-box}body{margin:0;font:13px Arial;background:#fff;color:#111}
+.c{height:84px;margin:0 0 10px;position:relative;background:#eef;width:1300px}.c>p{margin:0;height:20px;font-size:11px}
+.m{overflow:hidden;width:100%;height:60px;display:flex;align-items:center}.t{display:flex;flex:none;align-items:center}
+.it{display:flex;align-items:center;gap:16px;padding-right:50px;flex:none;font:italic 700 28px Arial;white-space:nowrap}
+.it i{font:400 24px Arial;color:#e60}.o{color:#e60;-webkit-text-stroke:1px #e60;-webkit-text-fill-color:transparent}.o2{-webkit-text-stroke:1px #e60;color:transparent}
+.s{font-style:normal}.up{font-family:Up}
+</style><div id=g></div><script>
+let h='';const add=(n,x)=>h+=`<div class=c><p>${n}</p>${x}</div>`;
+const N=['Liquid honey','Forest honey','Creamed honey','Raw honey'];
+const A='<svg width=22 height=22 viewBox="0 0 22 22" fill=none stroke="#e60" stroke-width=1.5><path d="M4 18L18 4M7 4H18V15"/></svg>';
+const items=(cls='o',tag='span',ic='<i>&#8599;</i>',extra='')=>N.map((t,i)=>`<div class="it ${extra}">${ic}<${tag} class="${i%2?'':cls}">${t}</${tag}></div>`).join('');
+const M=(x,off=0,style='')=>`<div class=m><div class=t style="transform:translateX(${off}px);${style}">${x}${x}${x}</div></div>`;
+add('outline, fill colour',M(items()));add('outline, transparent colour',M(items('o2')));add('moved',M(items(),-700));add('moved, 3d',M(items('o','h3 style="margin:0;font:inherit"').replace(/<\/h3 style[^>]*>/g,'</h3>'),0,'transform:translate3d(-845.5px,0,0)'));
+add('svg arrow',M(items('o','span',A),-300));add('upright outline',M(items('o','span','<i>&#8599;</i>','s').replace(/it s/g,'it s"style="font-style:normal'),-100));
+add('italic without italic font',M(items('o','span','<i>&#8599;</i>','up'),-200));
+add('stroke on item, icon too',M(items('').replace(/class="it "/g,(m,at,s)=>s.slice(0,at).split('class="it').length%2?'class="it o" ':m),-150));
+add('three tracks',`<div class=m>${[0,1,2].map(()=>`<div class=t style="transform:translateX(-60%)">${items()}</div>`).join('')}</div>`);
+// Every text twice, filled and outlined, in a row longer than the window: neither is a copy of the other.
+const twice=(copy='')=>[0,1,2].map(n=>[...N,...N].map((t,i)=>`<div style="height:48px" class="it ${n!==1?copy:''}">${A}<span class="${i%2?'o2':''}">${N[i>>1]}</span></div>`).join('')).join('');
+add('filled and outlined twins',`<div class=m><div class=t style="transform:translateX(-2130px)">${twice()}</div></div>`);
+add('twins, slider copies',`<div class=m><div class=t style="transform:translateX(-1910px)">${twice('swiper-slide-duplicate')}</div></div>`);
+add('text node in item',M(N.map((t,i)=>`<div class="it ${i%2?'':'o2'}">${A}${t}</div>`).join(''),-400));
+add('one line, inline',`<div class=m style="display:block;white-space:nowrap;font:italic 700 28px/60px Arial"><div style="display:inline-block;transform:translateX(-300px)">${[...N,...N,...N].map((t,i)=>`<span class="${i%2?'':'o'}">${t}</span> <i style="font:400 24px Arial;color:#e60">&#8599;</i> `).join('')}</div></div>`);
+add('thick stroke, filled',`<div class=m style="font:700 40px Arial;color:#fff;-webkit-text-stroke:3px #600">Thick honey <span style="-webkit-text-stroke:0;color:#e60;margin-left:20px">plain</span></div>`);
+document.getElementById('g').innerHTML=h;</script>

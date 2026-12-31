@@ -247,3 +247,17 @@ describe('fonts from another site (Google Fonts)', () => {
     expect(Object.keys(doc.fontOutlines![typography.fontFaceId!]!).sort()).toEqual(['H', 'e', 'l', 'o']);
   });
 });
+
+describe('1.8.29 italics without an italic font', () => {
+  it('leans the letters as the browser does', async () => {
+    const poppins = [{ family: 'Poppins', weight: '500', file: fixture('poppins-latin-500.woff2') }];
+    const { doc } = await capture([style('Poppins', 500), style('Poppins', 500, { fontStyle: 'ITALIC' })], poppins);
+    const [upright, leaning] = doc.root.children.map(c => doc.fontOutlines![c.typography!.fontFaceId!]!.l!);
+    expect(leaning!.advance).toBe(upright!.advance);
+    // The first point of the stem: a byte for the command, then x and y (upwards) as floats.
+    const point = (path: string) => { const bytes = Buffer.from(path, 'base64'); return [bytes.readFloatLE(1), bytes.readFloatLE(5)]; };
+    const [x, y] = point(upright!.path), [leanX, leanY] = point(leaning!.path);
+    expect(leanY).toBeCloseTo(y!);
+    expect(leanX).toBeCloseTo(x! + 0.25 * y!);
+  });
+});

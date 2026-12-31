@@ -172,6 +172,8 @@ export interface RawTypography {
   textShadow?: string;
   fontVariationSettings?: string;
   webkitTextFillColor?: string;
+  /** `-webkit-text-stroke`: an outline drawn on the letters' edge. */
+  textStroke?: { width: number; color: string };
   color: string;
   whiteSpace: string;
   wordBreak: string;

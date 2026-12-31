@@ -180,7 +180,7 @@ export function buildFigmaPaints(
 }
 
 export function applyStrokes(
-  node: GeometryMixin & IndividualStrokesMixin,
+  node: GeometryMixin & Partial<IndividualStrokesMixin>,
   strokes: SchemaStroke[],
   scale: number,
 ): void {

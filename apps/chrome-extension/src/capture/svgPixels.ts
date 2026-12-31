@@ -9,8 +9,10 @@ import type { RawElementNode } from '@web2figma/shared-schema';
  * as a solid block. Filters and HTML in `<foreignObject>` are dropped. These
  * are kept as pictures of how the browser drew them.
  */
-export function svgNeedsPixels(svg: SVGSVGElement): boolean {
+export function svgNeedsPixels(svg: SVGSVGElement, markup = ''): boolean {
   if (svg.querySelector('filter, foreignObject')) return true;
+  // Figma has no text on a path. Normally its letters are shapes by now.
+  if (/<textPath/i.test(markup)) return true;
   // A plain white mask is an alpha mask in Figma too. Text, pictures or any
   // darker paint inside it cut holes that Figma cannot reproduce.
   for (const mask of Array.from(svg.querySelectorAll('mask'))) {

@@ -4,7 +4,7 @@ import { isGenericFamily } from '@web2figma/converter';
 import type { DesignNode, TypographyStyle, Web2FigmaDocument } from '@web2figma/shared-schema';
 import { scriptFontFamily } from '../utils/fontFallback.js';
 import { casedText, styleBreaks, textTokens, type TokenKind } from '../utils/textTokens.js';
-import { simplifyLoop, traceMask } from './traceOutline.js';
+import { simplifyLoop, traceMask, type Point } from './traceOutline.js';
 
 /**
  * Figma shows pasted text without glyph outlines only while it loads the font
@@ -57,6 +57,35 @@ function breathe() {
   });
 }
 
+/** Draws text on the canvas and traces it, around its baseline start. No `loops` for a colour glyph (emoji), which has no single outline. */
+export function traceText(ctx: CanvasRenderingContext2D, font: string, text: string): { loops?: Point[][]; width: number } | undefined {
+  const { canvas } = ctx;
+  ctx.font = font;
+  const m = ctx.measureText(text);
+  const left = Math.ceil(Math.max(0, m.actualBoundingBoxLeft)) + PAD;
+  const top = Math.ceil(Math.max(0, m.actualBoundingBoxAscent)) + PAD;
+  const width = left + Math.ceil(Math.max(0, m.actualBoundingBoxRight)) + PAD;
+  const height = top + Math.ceil(Math.max(0, m.actualBoundingBoxDescent)) + PAD;
+  if (!(m.width > 0) || width > 8192 || height > 1024) return undefined;
+  // Setting the size also clears the canvas and its state.
+  if (canvas.width < width || canvas.height < height) {
+    canvas.width = Math.max(canvas.width, width);
+    canvas.height = Math.max(canvas.height, height);
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = font;
+  ctx.fillStyle = '#000';
+  ctx.fillText(text, left, top);
+  const { data } = ctx.getImageData(0, 0, width, height);
+  for (let i = 0; i < data.length; i += 4) {
+    if (data[i + 3]! > 200 && data[i]! + data[i + 1]! + data[i + 2]! > 60) return { width: m.width };
+  }
+  const loops = traceMask((x, y) => data[(y * width + x) * 4 + 3]!, width, height)
+    .map(loop => simplifyLoop(loop, 0.2)).filter(loop => loop.length > 2)
+    .map(loop => loop.map(({ x, y }) => ({ x: x - left, y: y - top })));
+  return loops.length ? { loops, width: m.width } : undefined;
+}
+
 export async function drawText(doc: Web2FigmaDocument, groups: DrawnText, signal: AbortSignal) {
   if (!groups.size) return;
   const canvas = document.createElement('canvas');
@@ -68,32 +97,14 @@ export async function drawText(doc: Web2FigmaDocument, groups: DrawnText, signal
 
   const draw = (font: string, text: string): { path: string; advance: number } | undefined => {
     ctx.font = font;
-    const m = ctx.measureText(text);
-    if (text === ' ') return { path: SPACE, advance: m.width / EM };
-    const left = Math.ceil(Math.max(0, m.actualBoundingBoxLeft)) + PAD;
-    const top = Math.ceil(Math.max(0, m.actualBoundingBoxAscent)) + PAD;
-    const width = left + Math.ceil(Math.max(0, m.actualBoundingBoxRight)) + PAD;
-    const height = top + Math.ceil(Math.max(0, m.actualBoundingBoxDescent)) + PAD;
-    if (!(m.width > 0) || width > 8192 || height > 1024) return undefined;
-    // Setting the size also clears the canvas and its state.
-    if (canvas.width < width || canvas.height < height) {
-      canvas.width = Math.max(canvas.width, width);
-      canvas.height = Math.max(canvas.height, height);
-    }
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.font = font;
-    ctx.fillStyle = '#000';
-    ctx.fillText(text, left, top);
-    const { data } = ctx.getImageData(0, 0, width, height);
-    // A colour glyph (emoji) has no single outline.
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i + 3]! > 200 && data[i]! + data[i + 1]! + data[i + 2]! > 60) return { path: '', advance: m.width / EM };
-    }
-    const commands = traceMask((x, y) => data[(y * width + x) * 4 + 3]!, width, height)
-      .map(loop => simplifyLoop(loop, 0.2)).filter(loop => loop.length > 2)
-      .flatMap(loop => [...loop.map(({ x, y }, i) => ({ type: i ? 'L' as const : 'M' as const, x: x - left, y: y - top })), { type: 'Z' as const }]);
-    if (!commands.length) return undefined;
-    return { path: uint8ArrayToBase64(encodePathCommandsBlob(commands, EM)), advance: m.width / EM };
+    if (text === ' ') return { path: SPACE, advance: ctx.measureText(text).width / EM };
+    const traced = traceText(ctx, font, text);
+    if (!traced) return undefined;
+    const advance = traced.width / EM;
+    if (!traced.loops) return { path: '', advance };
+    const commands = traced.loops.flatMap(loop =>
+      [...loop.map(({ x, y }, i) => ({ type: i ? 'L' as const : 'M' as const, x, y })), { type: 'Z' as const }]);
+    return { path: uint8ArrayToBase64(encodePathCommandsBlob(commands, EM)), advance };
   };
 
   for (const group of groups.values()) {

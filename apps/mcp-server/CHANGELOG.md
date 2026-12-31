@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.8.29
+
+- Outlined text (`-webkit-text-stroke`, often with clear letters) is captured as text with a stroke. It was missing, or filled. Icons in icon fonts keep their stroke too.
+- Text set in italics with a font that has no italic leans in the paste as it does in the browser. It stood upright.
+- A marquee stays as the visitor sees it. Items with the same words, one filled and one outlined, were taken for loop copies and removed, which left holes in the row. Sliders no longer lose a copy that shows.
+- `-webkit-text-fill-color` is used as the text's colour when it differs from `color`.
+
+## 1.8.28
+
+- Text on a curve (round badges like "Raw Honey ✶ Nature") looks as it does on the page: its own font, colour and size, and not cut off at the edge of its box. It was black, in Times and cropped. The letters are editable shapes, as Figma has no such text in SVGs.
+- Other SVG text in a web font keeps that font and its colour the same way.
+- Elements turned with a 3D transform (`perspective() rotateZ(-90deg)`, `translate3d() rotate(-90deg)`, as Elementor and GSAP write them) stand where the browser draws them. A vertical "Follow Us" landed too far to the left and too high.
+- An SVG is cut at its box only when the page cuts it there.
+- `npm run test:visual` captures pages with the layouts fixed so far in Chromium and compares every one with the browser.
+
 ## 1.8.27
 
 - Vertical text ("Follow Us" beside a page, side tabs) stands vertically in Figma, as editable text. It was written horizontally, upside down when the site also turned it.

@@ -37,7 +37,7 @@ import {
   parseTextShadows,
 } from './styleMapper.js';
 import { optimizeDesignTree } from './treeOptimizer.js';
-import { mapTypography } from './typographyMapper.js';
+import { mapTypography, textStrokes } from './typographyMapper.js';
 
 /** Union of the measured glyph boxes of the text leaves under a node. */
 function textLeafBounds(raw: RawElementNode): { top: number; bottom: number } | undefined {
@@ -451,7 +451,7 @@ function convertElement(
             : typography
               ? [{ type: 'SOLID', color: typography.color, visible: true }]
               : [],
-        strokes: [],
+        strokes: textStrokes(raw.typography),
         effects: textEffects,
         opacity: styles.opacity,
         cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
@@ -614,7 +614,7 @@ function convertElement(
           styles.textClippedFills.length > 0
             ? styles.textClippedFills
             : [{ type: 'SOLID', color: cleanTypo.color, visible: true }],
-        strokes: [],
+        strokes: textStrokes(raw.typography),
         effects: textEffects,
         opacity: 1,
         cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
@@ -709,7 +709,7 @@ function convertElement(
           : typography
             ? [{ type: 'SOLID', color: typography.color, visible: true }]
             : [],
-      strokes: [],
+      strokes: textStrokes(raw.typography),
       effects: textEffects,
       opacity: styles.opacity,
       cornerRadius: { topLeft: 0, topRight: 0, bottomRight: 0, bottomLeft: 0 },
@@ -932,7 +932,8 @@ function convertElement(
       effects: styles.effects,
       opacity: styles.opacity,
       cornerRadius: styles.cornerRadius,
-      clipping: false,
+      // Browsers cut an SVG at its box, except with `overflow: visible`.
+      clipping: raw.tag === 'svg' && styles.clipping,
       layoutMode: 'NONE',
       primaryAxisSizingMode: 'FIXED',
       counterAxisSizingMode: 'FIXED',
@@ -1241,7 +1242,7 @@ function convertElement(
     const innerHeight = Math.max(1, round2(height - layout.padding.top - layout.padding.bottom));
     // A placeholder is drawn in its ::placeholder colour, not the field's.
     const textStyle = fromPlaceholder && raw.placeholderStyle
-      ? { ...raw.typography, color: raw.placeholderStyle.color }
+      ? { ...raw.typography, color: raw.placeholderStyle.color, webkitTextFillColor: undefined }
       : raw.typography;
     const typography = options.extractTypography
       ? mapTypography(textStyle, {
@@ -1324,7 +1325,7 @@ function convertElement(
           : typography
             ? [{ type: 'SOLID', color: typography.color, visible: true }]
             : [],
-      strokes: [],
+      strokes: textStrokes(raw.typography),
       effects: options.includeBordersAndShadows
         ? parseTextShadows(raw.typography.textShadow ?? raw.visual.textShadow)
         : [],

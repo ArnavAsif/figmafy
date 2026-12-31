@@ -226,13 +226,16 @@ async function sources(signal: AbortSignal, fetchText?: TextFetcher) {
   return [...rules].sort(([a], [b]) => Number(latin.has(b)) - Number(latin.has(a)));
 }
 
-function outline(font: Font, char: string) {
+/** How far browsers lean upright letters when a font has no italic (`font-synthesis`). */
+const LEAN = 0.25;
+
+function outline(font: Font, char: string, lean = 0) {
   const code = char.codePointAt(0)!;
   if (!font.hasGlyphForCodePoint(code)) return;
   const glyph = font.glyphForCodePoint(code);
   // Fontkit paths use a Y-up baseline. The encoder expects screen coordinates.
   const commands = glyph.path.commands.map(({ command, args }) => {
-    const [a, b, c, d, e, f] = args;
+    const [a, b, c, d, e, f] = args.map((v, i) => i % 2 ? v : v + lean * args[i + 1]!);
     switch (command) {
       case 'moveTo': return { type: 'M', x: a, y: -b! };
       case 'lineTo': return { type: 'L', x: a, y: -b! };
@@ -508,7 +511,7 @@ async function matchWebFonts(doc: Web2FigmaDocument, signal: AbortSignal, reques
         if (flags?.noEmbedding || flags?.bitmapOnly || flags?.noSubsetting) continue;
         for (const char of request.chars) {
           if (glyphs[char] || remaining <= 0) continue;
-          const glyph = outline(font, char);
+          const glyph = outline(font, char, t.fontStyle === 'ITALIC' && match.distance >= 1000 ? LEAN : 0);
           if (!glyph) continue;
           remaining -= glyph.path.length;
           glyphs[char] = glyph;
